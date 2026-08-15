@@ -7,30 +7,10 @@ import rclpy
 from rclpy.node import Node
 import serial
 
-
-NEUTRAL_PWM = 1500
-PWM_SCALE = 400
-MIN_PWM = 1100
-MAX_PWM = 1900
-
-# Rows are front-left, front-right, back-left, and back-right. Columns are
-# surge, sway, and yaw. This preserves the boat's existing thruster-test mixer.
-THRUSTER_MIXER = (
-    (1.0, 1.0, 0.5),
-    (1.0, -1.0, -0.5),
-    (-1.0, -1.0, 0.5),
-    (-1.0, 1.0, -0.5),
+from mhseals_hardware.thruster_mixer import (
+    MAX_PWM, MIN_PWM, NEUTRAL_PWM, PWM_SCALE, THRUSTER_MIXER,
+    map_channels, mix_thrusters, validate_channel_map, validate_mixer,
 )
-
-
-def mix_thrusters(surge, sway, yaw):
-    """Return normalized, desaturated outputs in FL, FR, BL, BR order."""
-    commands = [
-        row[0] * surge + row[1] * sway + row[2] * yaw
-        for row in THRUSTER_MIXER
-    ]
-    peak = max(1.0, *(abs(command) for command in commands))
-    return [command / peak for command in commands]
 
 
 class ThrusterSerialNode(Node):
@@ -41,10 +21,19 @@ class ThrusterSerialNode(Node):
         self.declare_parameter('serial_port', '/dev/ttyACM0')
         self.declare_parameter('baud_rate', 115200)
         self.declare_parameter('command_timeout', 0.5)
+        self.declare_parameter(
+            'thruster_matrix',
+            [value for row in THRUSTER_MIXER for value in row],
+        )
+        self.declare_parameter('channel_map', [1, 2, 3, 4])
 
         port = self.get_parameter('serial_port').value
         baud_rate = self.get_parameter('baud_rate').value
         self.command_timeout = self.get_parameter('command_timeout').value
+        self.mixer = validate_mixer(
+            self.get_parameter('thruster_matrix').value)
+        self.channel_map = validate_channel_map(
+            self.get_parameter('channel_map').value)
         self.serial = serial.Serial(port, baud_rate, timeout=0.1)
         self.last_command_time = time.monotonic()
         self.timed_out = False
@@ -55,7 +44,7 @@ class ThrusterSerialNode(Node):
         self.get_logger().info(f'Sending thruster commands on {port}')
 
     def send_pwm(self, values):
-        """Send one newline-delimited FL,FR,BL,BR command."""
+        """Send one newline-delimited physical-output command."""
         message = ','.join(str(value) for value in values) + '\n'
         self.serial.write(message.encode('ascii'))
 
@@ -65,22 +54,24 @@ class ThrusterSerialNode(Node):
             message.linear.x,
             message.linear.y,
             message.angular.z,
+            self.mixer,
         )
-        pwm = [
+        canonical_pwm = [
             max(MIN_PWM, min(MAX_PWM, round(NEUTRAL_PWM + PWM_SCALE * value)))
             for value in outputs
         ]
-        self.send_pwm(pwm)
+        self.send_pwm(map_channels(canonical_pwm, self.channel_map))
         self.last_command_time = time.monotonic()
         self.timed_out = False
 
     def watchdog_callback(self):
         """Stop the thrusters when velocity commands stop arriving."""
-        if (not self.timed_out and
-                time.monotonic() - self.last_command_time > self.command_timeout):
+        elapsed = time.monotonic() - self.last_command_time
+        if not self.timed_out and elapsed > self.command_timeout:
             self.send_pwm([NEUTRAL_PWM] * 4)
             self.timed_out = True
-            self.get_logger().warning('cmd_vel timed out; thrusters set to neutral')
+            self.get_logger().warning(
+                'cmd_vel timed out; thrusters set to neutral')
 
     def destroy_node(self):
         """Neutralize the ESCs before closing the serial port."""
