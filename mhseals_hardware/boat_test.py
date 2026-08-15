@@ -33,6 +33,8 @@ from mhseals_hardware.thruster_mixer import (
     validate_channel_map,
     validate_mixer,
 )
+from mhseals_hardware.keyboard import KeyReader
+from mhseals_hardware.manual_control import run_manual
 
 
 POSITIONS = ('fl', 'fr', 'rr', 'rl')
@@ -53,6 +55,9 @@ AXIS_GUIDANCE = {
         -1: ('around the boat', 'rotate clockwise in place'),
     },
 }
+TEST_CHOICES = {'1': 'surge', '2': 'sway', '3': 'yaw'}
+MENU_CHOICES = ('surge', 'sway', 'yaw', 'all tests', 'manual control',
+                'refresh status', 'finish and save bag')
 SENSOR_SPECS = (
     ('odometry', '/odom/mavros', Odometry, True),
     ('GPS', '/gps/fix', NavSatFix, True),
@@ -79,11 +84,15 @@ class BoatTest:
         self.args = args
         self.console = Console()
         self.processes = {}
+        self.process_logs = {}
+        self.log_directory = (
+            args.bag_output.parent / 'logs' / args.bag_output.name)
         self.node = Node('boat_test')
         self.event_publisher = self.node.create_publisher(
             String, '/boat_test/events', 10)
         self.command_publisher = None
         self.channel_map = None
+        self.thruster_rotations = {}
         self.serial_connection = None
         self.matrix = validate_mixer(args.thruster_matrix)
         self.last_messages = {name: None for name, _, _, _ in SENSOR_SPECS}
@@ -126,25 +135,41 @@ class BoatTest:
         self.event_publisher.publish(message)
 
     def start_process(self, name, command):
-        self.console.print(f'[dim]Starting {name}: {" ".join(command)}[/]')
-        process = subprocess.Popen(command, start_new_session=True)
+        """Start a child, logging its output so it cannot corrupt the TUI."""
+        # rosbag has interactive keyboard controls. Giving every child
+        # /dev/null prevents it from consuming the TUI's input stream.
+        popen_options = {
+            'start_new_session': True,
+            'stdin': subprocess.DEVNULL,
+        }
+        if not self.args.show_process_output:
+            self.log_directory.mkdir(parents=True, exist_ok=True)
+            log_path = self.log_directory / f'{name}.log'
+            log_file = log_path.open('w', encoding='utf-8')
+            self.process_logs[name] = log_file
+            popen_options.update(stdout=log_file, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(command, **popen_options)
         self.processes[name] = process
         return process
 
     def stop_process(self, name, timeout=10):
         process = self.processes.get(name)
-        if process is None or process.poll() is not None:
+        if process is None:
             return
-        os.killpg(process.pid, signal.SIGINT)
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGTERM)
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGINT)
             try:
-                process.wait(timeout=3)
+                process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+        log_file = self.process_logs.pop(name, None)
+        if log_file is not None:
+            log_file.close()
 
     def start_measurement_stack(self):
         """Start minimal MAVROS, optional sensors if requested, then rosbag."""
@@ -164,19 +189,43 @@ class BoatTest:
         self.wait_for_measurements()
 
     def sensor_table(self):
-        table = Table(title='Live sensor data', expand=True)
+        table = Table(
+            title='Live sensor data  [green]●[/] ready  '
+                  '[yellow]●[/] stale  [red]●[/] missing',
+            expand=True)
         table.add_column('Sensor')
         table.add_column('Topic')
         table.add_column('Required')
-        table.add_column('Status')
+        table.add_column('●', justify='center', width=3)
+        table.add_column('Age', justify='right')
         table.add_column('Messages', justify='right')
         now = time.monotonic()
         for name, topic, _, required in SENSOR_SPECS:
             state, age = self.sensor_state(name, now)
             color = {'READY': 'green', 'STALE': 'yellow', 'MISSING': 'red'}[state]
-            detail = state if age is None else f'{state} ({age:.1f}s ago)'
+            age_text = '-' if age is None else f'{age:.1f}s'
             table.add_row(name, topic, 'yes' if required else 'optional',
-                          f'[{color}]{detail}[/]', str(self.message_counts[name]))
+                          f'[{color}]●[/]', age_text,
+                          str(self.message_counts[name]))
+        return table
+
+    def process_table(self):
+        """Represent background ROS processes without displaying their output."""
+        table = Table(title='Background processes', expand=True)
+        table.add_column('Process')
+        table.add_column('Status')
+        table.add_column('Diagnostic log')
+        for name, process in self.processes.items():
+            return_code = process.poll()
+            if return_code is None:
+                status = '[green]RUNNING[/]'
+            elif return_code == 0:
+                status = '[dim]STOPPED[/]'
+            else:
+                status = f'[red]EXITED ({return_code})[/]'
+            log_path = self.log_directory / f'{name}.log'
+            log = '-' if self.args.show_process_output else str(log_path)
+            table.add_row(name, status, log)
         return table
 
     def thruster_table(self):
@@ -184,32 +233,46 @@ class BoatTest:
         table.add_column('Number')
         table.add_column('Location')
         table.add_column('Physical output')
+        table.add_column('Prop rotation')
         table.add_column('Positive local thrust')
         mapping = self.channel_map or ('?', '?', '?', '?')
         for position, channel in zip(POSITIONS, mapping):
             local = 'aft (pushes boat astern)' if position[0] == 'f' \
                 else 'forward (pushes boat ahead)'
+            rotation = self.thruster_rotations.get(position, '?')
             table.add_row(str(THRUSTER_NUMBERS[position]),
-                          POSITION_NAMES[position], str(channel), local)
+                          POSITION_NAMES[position], str(channel), rotation,
+                          local)
         return Group(Panel('1 (FL) ───── 2 (FR)\n   │           │\n4 (RL) ───── 3 (RR)',
                            title='Numbering', expand=False), table)
 
-    def test_table(self):
-        table = Table(title='Characterization runs', expand=True)
+    def test_table(self, selected=0):
+        table = Table(
+            title='Select a characterization test by number', expand=True)
+        table.add_column('Key', justify='center')
         table.add_column('Test')
         table.add_column('State')
-        for axis in AXIS_GUIDANCE:
+        for index, (key, axis) in enumerate(TEST_CHOICES.items()):
             if self.active_test == axis:
-                state = '[yellow]RUNNING[/]'
+                state = '[yellow]● RUNNING[/]'
             elif self.completed[axis]:
-                state = f'[green]RAN ({self.completed[axis]} set(s))[/]'
+                state = f'[green]● RAN ({self.completed[axis]} set(s))[/]'
             else:
-                state = '[dim]NOT RUN[/]'
-            table.add_row(axis, state)
+                state = '[dim]○ NOT RUN[/]'
+            marker = '[bold cyan]›[/]' if selected == index else ' '
+            table.add_row(f'{marker} {key}', axis, state)
+        extra = (('4', 'all tests'), ('m', 'manual control'),
+                 ('s', 'refresh status'), ('q', 'finish and save bag'))
+        for offset, (key, label) in enumerate(extra, start=3):
+            marker = '[bold cyan]›[/]' if selected == offset else ' '
+            table.add_row(f'{marker} {key}', label, '')
+        table.caption = ('↑/↓ select  •  Enter run  •  '
+                         '1-4 direct test  •  M manual  •  Q finish')
         return table
 
-    def dashboard(self):
-        return Group(self.sensor_table(), self.thruster_table(), self.test_table())
+    def dashboard(self, selected=0):
+        return Group(self.process_table(), self.sensor_table(),
+                     self.thruster_table(), self.test_table(selected))
 
     def wait_for_measurements(self):
         deadline = time.monotonic() + self.args.sensor_timeout
@@ -225,9 +288,20 @@ class BoatTest:
                 time.sleep(0.25)
         missing = [name for name, _, _, required in SENSOR_SPECS
                    if required and self.sensor_state(name)[0] != 'READY']
-        answer = self.console.input(
-            f'[red]Required live data missing: {", ".join(missing)}.[/] '
-            'Continue without complete characterization data? [y/N] ')
+        if self.args.allow_missing_sensors:
+            self.console.print(
+                '[yellow]Continuing without required data because '
+                '--allow-missing-sensors was supplied.[/]')
+            return
+        try:
+            answer = self.console.input(
+                f'[red]Required live data missing: {", ".join(missing)}.[/] '
+                'Continue without complete characterization data? [y/N] ')
+        except EOFError as error:
+            raise RuntimeError(
+                'terminal input closed during sensor preflight; rerun from '
+                'an interactive terminal or pass --allow-missing-sensors '
+                'for a thruster-only test') from error
         if answer.strip().lower() != 'y':
             raise RuntimeError('required sensor preflight was not accepted')
 
@@ -249,6 +323,34 @@ class BoatTest:
                 break
             time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
+    def select_option(self, title, options, shortcuts=None):
+        """Select an option with arrows/Enter or an explicit shortcut."""
+        selected = 0
+        shortcuts = shortcuts or {}
+
+        def render():
+            rows = []
+            for index, option in enumerate(options):
+                marker = '[bold cyan]›[/]' if index == selected else ' '
+                rows.append(f'{marker} {option}')
+            rows.append('\n[dim]↑/↓ select  •  Enter confirm[/]')
+            return Panel('\n'.join(rows), title=title, expand=False)
+
+        with KeyReader() as keys, Live(
+                render(), console=self.console,
+                refresh_per_second=10) as live:
+            while True:
+                key = keys.read(timeout=0.1)
+                if key == 'up':
+                    selected = (selected - 1) % len(options)
+                elif key == 'down':
+                    selected = (selected + 1) % len(options)
+                elif key == 'enter':
+                    return options[selected]
+                elif key in shortcuts:
+                    return options[shortcuts[key]]
+                live.update(render())
+
     def identify_thrusters(self):
         self.console.print(Panel(
             'Boat secured; all propellers clear and submerged.\n'
@@ -269,20 +371,28 @@ class BoatTest:
                 self.send_serial(values, 0.75)
                 self.send_serial([NEUTRAL_PWM] * 4, 0.5)
                 self.emit('identification_stop', physical_channel=channel)
-                while True:
-                    position = self.console.input(
-                        'Which moved? [fl/fr/rr/rl] ').strip().lower()
-                    if position in POSITIONS and position not in used:
-                        break
-                    self.console.print('[red]Enter one unused position.[/]')
+                choices = tuple(position for position in POSITIONS
+                                if position not in used)
+                position = self.select_option(
+                    'Which thruster moved?', choices,
+                    {str(index + 1): index
+                     for index in range(len(choices))})
+                rotation = self.select_option(
+                    'Prop rotation (viewed from propeller toward motor)',
+                    ('CCW', 'CW'), {'c': 0, 'w': 1})
                 expected = 'aft' if position.startswith('f') else 'forward'
-                answer = self.console.input(
-                    f'Did its positive local thrust point {expected}? [y/N] ')
-                if answer.strip().lower() != 'y':
+                answer = self.select_option(
+                    f'Did positive local thrust point {expected}?',
+                    ('yes', 'no'), {'y': 0, 'n': 1})
+                if answer != 'yes':
                     raise RuntimeError(
                         f'{POSITION_NAMES[position]} polarity is reversed')
                 observations[channel] = position
                 used.add(position)
+                self.thruster_rotations[position] = rotation
+                self.emit('identification_result', physical_channel=channel,
+                          position=position, rotation=rotation,
+                          rotation_view='from propeller toward motor')
         finally:
             if self.serial_connection is not None:
                 try:
@@ -309,6 +419,7 @@ class BoatTest:
         self.command_publisher = self.node.create_publisher(Twist, '/cmd_vel', 10)
         self.emit('configuration', channel_map=self.channel_map,
                   thruster_numbers=THRUSTER_NUMBERS,
+                  thruster_rotations=self.thruster_rotations,
                   thruster_matrix=flat_matrix,
                   convention='+x forward, +y port, +yaw counterclockwise')
 
@@ -371,17 +482,43 @@ class BoatTest:
             self.publish_command(duration=0.5)
             self.active_test = None
 
+    def select_test(self):
+        """Select a test from the live dashboard with arrows or shortcuts."""
+        selected = 0
+        shortcuts = {
+            '1': 0, '2': 1, '3': 2, '4': 3,
+            'm': 4, 's': 5, 'q': 6,
+        }
+        with KeyReader() as keys, Live(
+                self.dashboard(selected), console=self.console,
+                refresh_per_second=8) as live:
+            while True:
+                key = keys.read(timeout=0.1)
+                if key == 'up':
+                    selected = (selected - 1) % len(MENU_CHOICES)
+                elif key == 'down':
+                    selected = (selected + 1) % len(MENU_CHOICES)
+                elif key == 'enter':
+                    return MENU_CHOICES[selected]
+                elif key in shortcuts:
+                    return MENU_CHOICES[shortcuts[key]]
+                live.update(self.dashboard(selected))
+
     def characterize(self):
         while True:
-            self.console.print(self.dashboard())
-            choice = self.console.input(
-                '[bold]Select [all/surge/sway/yaw/status/quit]:[/] '
-            ).strip().lower()
-            if choice == 'quit':
+            choice = self.select_test()
+            if choice == 'finish and save bag':
                 return
-            if choice == 'status':
+            if choice == 'refresh status':
                 continue
-            axes = tuple(AXIS_GUIDANCE) if choice == 'all' else (choice,)
+            if choice == 'manual control':
+                self.emit('manual_control_start')
+                run_manual(self.command_publisher, self.console,
+                           self.args.manual_amplitude)
+                self.emit('manual_control_stop')
+                continue
+            axes = (tuple(AXIS_GUIDANCE) if choice == 'all tests'
+                    else (choice,))
             if any(axis not in AXIS_GUIDANCE for axis in axes):
                 self.console.print('[red]Unknown selection.[/]')
                 continue
@@ -450,6 +587,12 @@ def build_parser():
     parser.add_argument('--baud-rate', type=int, default=115200)
     parser.add_argument('--optional-sensors', action='store_true',
                         help='also launch camera and LiDAR drivers')
+    parser.add_argument(
+        '--allow-missing-sensors', action='store_true',
+        help='continue to thruster tests when required sensor data is missing')
+    parser.add_argument(
+        '--show-process-output', action='store_true',
+        help='show raw child-process output instead of logging it')
     parser.add_argument('--channel-map', type=parse_int_list,
                         help='canonical-to-physical FL,FR,RR,RL map')
     parser.add_argument('--thruster-matrix', type=parse_float_list,
@@ -457,6 +600,7 @@ def build_parser():
     parser.add_argument('--sensor-timeout', type=float, default=30.0)
     parser.add_argument('--stale-after', type=float, default=2.0)
     parser.add_argument('--amplitude', type=float, default=0.25)
+    parser.add_argument('--manual-amplitude', type=float, default=0.25)
     parser.add_argument('--baseline-duration', type=float, default=5.0)
     parser.add_argument('--command-duration', type=float, default=3.0)
     parser.add_argument('--settle-duration', type=float, default=5.0)
