@@ -81,6 +81,7 @@ class SysfsPWMChannel:
         period = period_ns(frequency_hz)
         duty = pulse_ns(pulse_width_us, frequency_hz)
         self._write(self.path / 'enable', 0)
+        self._write(self.path / 'polarity', 'normal')
         # A new, shorter period cannot be installed while duty exceeds it.
         self._write(self.path / 'duty_cycle', 0)
         self._write(self.path / 'period', period)
@@ -212,12 +213,6 @@ class OdroidPWMOutputs:
             pulse_ns(value, self.frequency_hz)
         for channel, value in zip(self.channels, values):
             channel.set_pulse_width(value)
-
-    def set_frequency(self, frequency_hz):
-        frequency_hz = float(frequency_hz)
-        for channel in self.channels:
-            channel.configure(frequency_hz, self.neutral_us)
-        self.frequency_hz = frequency_hz
 
     def neutral(self):
         self.set_pulse_widths([self.neutral_us] * 4)
