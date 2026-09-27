@@ -23,9 +23,12 @@ The stable PWM controller paths, in canonical order, are:
 /sys/devices/platform/febe0000.pwm/pwm/pwmchip*
 ```
 
-Physical header pin 11 (`GPIO3_D4`, `/dev/gpiochip3` line 28) is the
+Physical header J2 pin 11 (`GPIO3_D4`, bank label `gpio3`, line 28) is the
 active-high MOSFET enable. Every hardware entry point configures neutral PWM
 before enabling it, and disables the MOSFET before PWM during shutdown.
+The GPIO device number is resolved at runtime, not assumed to equal the bank.
+See [trigger wiring and voltage checks](docs/odroid-mosfet-research.md) and
+[updating existing installations](docs/configuration.md#mosfet-trigger-check).
 
 The device-tree source is
 [`config/odroid-m2-thruster-pwm-overlay.dts`](config/odroid-m2-thruster-pwm-overlay.dts).
@@ -35,7 +38,7 @@ The running M2 image must expose all four controllers.
 
 The ODROID installation of `astro_dock` mounts `/sys` read-write. Install the
 versioned host service once to export the disabled PWM channels at boot and
-grant unprivileged access specifically to their control files and `gpiochip3`:
+grant unprivileged access specifically to their control files and bank `gpio3`:
 
 ```bash
 cd ~/astro_dock/src/mhseals_hardware
@@ -122,42 +125,49 @@ ros2 run mhseals_hardware keyboard_control
 
 W/S or Up/Down commands surge, A/D commands sway, Left/Right commands yaw,
 Space stops, and X exits. `+`/`-` changes thrust speed in 5% steps.
-Release-aware terminals stop on release; ordinary terminals use initial-repeat
-grace followed by a short repeat timeout. See [configuration](docs/configuration.md)
+Release-aware terminals support held combinations: W+D is forward/starboard;
+add Left/Right to rotate. Translation diagonals are normalized. Ordinary
+terminals explicitly remain single-key, with initial-repeat grace followed by
+a short repeat timeout. Test your terminal safely with
+`ros2 run mhseals_hardware keyboard_control --dry-run`.
+See [configuration](docs/configuration.md)
 for the safety limitations and timeout settings. `boat_manual` remains a
 compatibility alias; the canonical command matches `keyboard_control.py`.
 
 ## Guided boat test
 
-The guided workflow checks sensor traffic, identifies physical thruster
-positions, runs repeatable surge/sway/yaw trials, and records ROS bags:
+The commissioning dashboard starts **disarmed**, attaching to existing ROS
+topics without launching sensors, recording, or opening PWM/GPIO:
 
 ```bash
 ros2 run mhseals_hardware boat_test
 ```
 
-Press Enter at the FCU prompt to use the detected stable serial device. The
-runner prefers flight-controller names under `/dev/serial/by-id`, then
-`ttyACM*`/`ttyUSB*`, and falls back to `serial:///dev/ttyACM0:57600`.
+Tab cycles overview, sensors, TF, mapping, results, and logs. **H** explicitly
+arms/disarms, **M** enters manual control, **1/2/3** characterizes surge/sway/yaw,
+**R** edits the persistent map without pulses, **I** identifies outputs with
+pulses, **B** toggles recording, and **E** saves a JSON report. Space stops;
+Q exits. In manual mode M/X/Esc returns and Space clears motion.
 
-Use `--allow-missing-sensors` for a secured thruster-only bring-up. With
-`--identify-thrusters`, the workflow pulses each output at 15 percent and
-asks which position moved, then saves the map. Otherwise the shared YAML map
-is reused. Its test menu supports surge, sway, yaw, all tests,
-and the same deadman manual controller. Process logs and bags are stored under
-`bags/`.
+Use `--monitor-only` on a laptop to disable physical/configuration actions.
+`--start-stack` explicitly launches real sensor/odometry processes; omit it
+when those are already running. `--record` starts recording immediately.
+See [the operator guide](docs/boat-test.md) for interlocks, measurements,
+topic overrides, mapping/pin configuration, and validation limitations.
 
 Common options:
 
 ```bash
 ros2 run mhseals_hardware boat_test \
+  --start-stack --record \
   --fcu-url serial:///dev/ttyACM0:57600 \
-  --channel-map 2,4,1,3 \
-  --allow-missing-sensors
+  --require-tf
 ```
 
 The FCU URL above is MAVROS telemetry and is unrelated to thruster control.
 Ctrl+C neutralizes thrusters, stops the hardware node, and flushes the bag.
+The tool stops only processes it started. Sensor checks do not replace a
+physical power cutoff or independently verify actual motor rotation.
 
 ## Development
 
