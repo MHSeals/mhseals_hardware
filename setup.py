@@ -13,7 +13,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
     ],
     package_data={package_name: ['config/*.yaml']},
-    install_requires=['setuptools', 'rich', 'gpiod', 'PyYAML'],
+    install_requires=['setuptools', 'rich', 'gpiod', 'PyYAML', 'numpy'],
     zip_safe=True,
     author='MHS Seals',
     description='Native ODROID-M2 PWM thruster control for MHS Seals',
@@ -28,8 +28,6 @@ setup(
             'thrust_characterize = mhseals_hardware.thrust_characterization:main',
             'calibrated_velocity_controller = mhseals_hardware.velocity_controller:main',
             'keyboard_control = mhseals_hardware.keyboard_control:main',
-            # Compatibility alias for existing operator scripts.
-            'boat_manual = mhseals_hardware.keyboard_control:main',
             'remote_controller = mhseals_hardware.remote_controller:main',
         ],
     },
