@@ -106,15 +106,12 @@ ros2 run mhseals_hardware thruster_identify
 
 With the boat secured and every propeller clear and submerged, type `ARM`.
 After five seconds of neutral, each output is pulsed alone at 15% effort. Answer
-which thruster moved, which way its propeller turned (viewed from the propeller
-toward the motor), and whether its thrust pointed the expected way. A reversed
-thruster stops the run. Space, Q or Esc during a pulse returns every output to
-neutral. The mapping is saved to the hardware YAML only after you confirm it.
-No sensors are used; the operator's observations are the measurement.
-
-`--manual` enters a known mapping by hand without pulsing anything.
-`--output-backend topic` identifies the simulator's thrusters through
-`pwm_topic` instead of the pins; only `channel_map` is ever saved.
+which thruster moved, which way its propeller turned, and whether its thrust
+pointed the expected way; a wrong way is saved as `reversed`. Space, Q or Esc
+during a pulse returns every output to neutral. Nothing is saved until you
+confirm. `--manual` enters a known mapping without pulses; `--output-backend
+topic` identifies the simulator's thrusters. Only `channel_map` and `reversed`
+are written. The test suite's Thrusters panel does the same on its page.
 
 ## ROS control
 
@@ -135,7 +132,7 @@ without a calibrated velocity controller.
 It subscribes to `cmd_vel` (`geometry_msgs/msg/Twist`): `linear.x` is forward,
 `linear.y` is port/left, and `angular.z` is counterclockwise. A 500 ms command
 timeout returns every channel to neutral. Relevant parameters are
-`frequency`, `command_timeout`, `channel_map`, `thruster_matrix`,
+`frequency`, `command_timeout`, `channel_map`, `thruster_matrix`, `decoupling`,
 `pwm_chips`, `pwm_channels`, `mosfet_chip`, and `mosfet_line`.
 
 The default mixer rows are FL, FR, RR, RL and columns are surge, sway, yaw:
@@ -147,14 +144,16 @@ RR  +1  -1  +1
 RL  +1  +1  -1
 ```
 
-Results are proportionally desaturated before conversion to 1100--1900 us.
+The mixer is the geometry and stays editable. `decoupling` (3×3, identity by
+default) is applied to the command first and cancels the cross-coupling the
+characterization measured. Results are proportionally desaturated before conversion to 1100--1900 us.
 Use `channel_map` to map canonical positions to physical outputs, for example
 `[2,4,1,3]`.
 
 `reversed` (FL, FR, RR, RL booleans) flips a thruster that is wired or mounted
 backwards; `thruster_identify` and the test suite's thruster set record it.
 When started with `config_file`, the node reloads `channel_map`,
-`thruster_matrix`, `reversed` and `command_timeout` within a second of the YAML
+`thruster_matrix`, `decoupling`, `reversed` and `command_timeout` within a second of the YAML
 changing, without disarming; pin and backend changes need a restart. For bench
 tests it also takes raw pulses per physical output on `~/test_pulses`
 (`std_msgs/msg/UInt16MultiArray`, 1100-1900 us), under the same watchdog.
@@ -189,20 +188,19 @@ ros2 run mhseals_testing thrust_characterize \
   --nav2-overlay ~/.config/mhseals/nav2_calibrated.yaml
 ```
 
-JSON or CSV samples are also accepted with `--samples`. The fitter estimates
-neutral drift, the 3×3 body-velocity response, acceleration/deceleration, and
-per-axis limits while retaining the pin paths, channel map, and physical effort
-mixer in the same atomically-written YAML. The generated Nav2 profile is used
-explicitly with `params_file:=~/.config/mhseals/nav2_calibrated.yaml`; it never
-silently changes the checked-in defaults. Review the report and test low
-amplitudes before using `--apply-matrix`.
-
-Use the default `/cmd_vel` when the PWM node was driven directly with normalized
-effort. When `--velocity-control` was active, fit `/cmd_vel_effort` instead;
-`/cmd_vel` then contains SI velocity requests rather than actuator effort.
+It fits the 3×3 velocity response, the body-fixed mechanical bias, acceleration
+and per-axis limits into the hardware YAML, reports the day's current (separated
+from the bias when the bag covers enough headings), and writes a Nav2 profile to
+pass explicitly as `params_file:=...`. Fit `/cmd_vel_effort` when the bag was
+recorded with `--velocity-control`, else the default `/cmd_vel`.
+`--apply-decoupling` also writes the fitted `decoupling`, which the driver applies
+ahead of the mixer so each axis drives only itself; it hot-reloads, and the
+identity matrix turns it off.
 
 After a valid characterization, the optional controller closes the velocity
-loop with bounded integral trim for neutral-current drift. It accepts SI body
+loop: feed-forward through the model, a world-frame estimate of current and wind
+(published on `~/drift`) that stays valid as the boat turns, and PI feedback
+with conditional integration. It accepts SI body
 velocity on `/cmd_vel`, publishes normalized effort on `/cmd_vel_effort`, and
 the PWM node is remapped to that effort topic:
 
@@ -211,11 +209,8 @@ ros2 run mhseals_hardware calibrated_velocity_controller
 ros2 run mhseals_hardware thruster_pwm_node --ros-args -r cmd_vel:=/cmd_vel_effort
 ```
 
-`ros2 run mhseals_testing boat_test --velocity-control` arms both.
-Characterization cannot guarantee zero drift in changing wind/current; the
-integral trim is bounded and the watchdog always returns the outputs to neutral.
-Combined surge/sway/yaw commands are limited by the generated Nav2 velocity
-smoother, which preserves their direction through common saturation.
+`ros2 run mhseals_testing boat_test --velocity-control` arms both. The integral
+trim is bounded and the watchdog always returns the outputs to neutral.
 
 For deadman keyboard control from any machine on the same ROS domain:
 
@@ -239,7 +234,7 @@ Sensor, actuation, navigation and mission tests live in
 [`mhseals_testing`](https://github.com/mhseals/mhseals_testing)
 (`ros2 run mhseals_testing boat_test`). It arms this package's
 `thruster_pwm_node` and `calibrated_velocity_controller` as supervised
-children and runs `thruster_identify` for thruster mapping.
+children, and edits the mapping and reversals through the driver's hot reload.
 
 ## Development
 
