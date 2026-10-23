@@ -12,7 +12,9 @@ forwards ``select(now)``; all the rules live here.
 * auto: ``/cmd_vel`` newer than ``cmd_timeout``, ramped in over ``ramp``.
 """
 
+import hashlib
 import math
+from collections import deque
 
 MANUAL, HOLD, GUIDED, OTHER = 'MANUAL', 'HOLD', 'GUIDED', 'OTHER'
 # ArduRover mode numbers: the FCU's MODE1..6 values.
@@ -20,7 +22,18 @@ MODE_NAMES = {0: MANUAL, 4: HOLD, 15: GUIDED}
 # Upper edges (microseconds) of MODE1..5; MODE6 is everything above.
 MODE_BANDS = (1231, 1361, 1491, 1621, 1750)
 
+# Hold causes renamed for the ``~/state`` ``cause`` field (authority.md 2.3).
+STATE_CAUSES = {'rc_stop': 'stop_channel', 'keys': 'manual_end'}
+RC_WINDOW = 50                    # frame intervals kept for rate and p95
+
 RC_CAUSES = ('rc_switch', 'rc_lost', 'rc_stop', 'rc_stick')
+
+
+def token_hash(token):
+    """The stored form of a hold token: its hash, or None for no token."""
+    if token is None:
+        return None
+    return hashlib.sha256(str(token).encode()).hexdigest()
 
 
 def mode_from_pwm(pwm, modes=(0, 0, 0, 4, 0, 15)):
@@ -37,6 +50,11 @@ def stick(pwm, center=1500, deadband=100, half_range=500):
     return max(-1.0, min(1.0, offset / half_range))
 
 
+# The tunables a ``command_mux`` section may set (Arbitration.__init__ arguments).
+INIT_KEYS = ('mode_ch', 'modes', 'stop_ch', 'rc_scale', 'rc_max_age', 'cmd_timeout',
+             'stick_takeover', 'stick_time', 'stick_release', 'ramp')
+
+
 class Arbitration:
     """The state machine behind ``command_mux``."""
 
@@ -45,6 +63,7 @@ class Arbitration:
                  stick_takeover=200, stick_time=0.2, stick_release=0.5,
                  ramp=1.0):
         self.mode_ch, self.modes, self.stop_ch = mode_ch, tuple(modes), stop_ch
+        self._check_layout()
         self.rc_scale = tuple(rc_scale)
         self.rc_max_age, self.cmd_timeout = rc_max_age, cmd_timeout
         self.stick_takeover, self.stick_time = stick_takeover, stick_time
@@ -63,20 +82,57 @@ class Arbitration:
         self._prev_mode = None
         self._rc_active = False       # was rc driving at the last advance
         self._manual_fresh = False
-        self._ramp_pending = False    # a human or hold held the output
+        # Start pending: the first auto after a (re)start always ramps in.
+        self._ramp_pending = True
         self._ramp_start = None
         self._since = None            # when the duplicate was first seen
+        self._intervals = deque(maxlen=RC_WINDOW)   # seconds between rc frames
+        self._input = None            # last selected source
+        self._input_since = None      # when it became the source
+        self._cause = 'idle'          # why it became the source
 
     @classmethod
     def from_config(cls, config):
         """Build from the ``command_mux`` section of hardware.yaml."""
-        return cls(**(config or {}))
+        # ``state_file`` belongs to the node (hold persistence), not the state machine.
+        return cls(**{k: v for k, v in (config or {}).items() if k != 'state_file'})
+
+    def adopt_holds(self, holds, now):
+        """Re-adopt holds saved by a previous mux process (see ``hold_store``)."""
+        for cause, held in holds.items():
+            self.holds[cause] = {**held, 'since': min(held['since'], now)}
+        if self.holds:
+            self._ramp_pending = True
+
+    def _check_layout(self):
+        """Reject a transmitter layout that cannot be decoded."""
+        channels = (self.mode_ch, self.stop_ch)
+        if not all(type(ch) is int and ch >= 1 for ch in channels):
+            raise ValueError('mode_ch and stop_ch must be channel numbers >= 1')
+        if len(self.modes) != len(MODE_BANDS) + 1 or not all(
+                type(mode) is int for mode in self.modes):
+            raise ValueError('modes must be %d FCU mode numbers' % (len(MODE_BANDS) + 1))
+
+    def apply_config(self, section, now):
+        """Apply a ``command_mux`` section only while nothing is being driven.
+
+        Returns False (and changes nothing) in rc, manual or auto, so a remap
+        never lands mid-drive; the caller keeps the section pending and retries.
+        """
+        fresh = self.from_config(section)
+        if self.select(now)[0] not in ('idle', 'hold'):
+            return False
+        for key in INIT_KEYS:
+            setattr(self, key, getattr(fresh, key))
+        return True
 
     # Inputs
 
     def update_rc(self, channels, now):
         """Store an RC frame (empty channels mean no receiver)."""
         was = self._channel(self.channels, self.stop_ch)
+        if self.rc_time is not None and now > self.rc_time:
+            self._intervals.append(now - self.rc_time)
         self.channels, self.rc_time = tuple(channels), now
         stop = self._channel(self.channels, self.stop_ch)
         if (self.valid(now) and was is not None and stop is not None
@@ -115,13 +171,15 @@ class Arbitration:
         """Apply a hold or release request; return ``(ok, reason)``."""
         self._advance(now)
         if op == 'hold':
+            if not isinstance(cause, str) or not cause:
+                return False, 'cause must be a non-empty string'
             self._hold(cause, by, now, token)
             return True, ''
         if op != 'release':
             return False, 'unknown op'
         if token is not None:
             held = self.holds.get(cause)
-            if held is None or held['token'] != token:
+            if held is None or held['token'] != token_hash(token):
                 return False, 'no hold with that token'
             del self.holds[cause]
             self._released(by, cause, False, 1)
@@ -173,7 +231,7 @@ class Arbitration:
         held = self.holds.get(cause)
         since = held['since'] if held else now
         self.holds[cause] = {'cause': cause, 'by': by, 'since': since,
-                             'token': token}
+                             'token': token_hash(token)}
         self._ramp_pending = True     # auto resumes through the ramp
 
     def _advance(self, now):
@@ -181,8 +239,9 @@ class Arbitration:
         valid = self.valid(now)
         mode = self.mode if valid else None
         if valid and mode != self._prev_mode:
-            if mode == GUIDED:
-                # Moving the switch to GUIDED releases only the RC causes.
+            if mode == GUIDED and self._prev_mode is not None:
+                # Moving the switch to GUIDED releases only the RC causes; the
+                # first frame after a restart is not a move, so adopted holds stay.
                 for cause in RC_CAUSES:
                     self.holds.pop(cause, None)
             self._prev_mode = mode
@@ -233,6 +292,7 @@ class Arbitration:
         zero = (0.0, 0.0, 0.0)
         if self.duplicate:
             self._ramp_pending = True
+            self._track_input('hold', now)
             return 'hold', zero
         if rc:
             cmd = tuple(v * s for v, s in zip(self._sticks(), self.rc_scale))
@@ -246,6 +306,7 @@ class Arbitration:
         else:
             cmd, source = zero, 'idle'
 
+        self._track_input(source, now)
         if source in ('rc', 'manual'):
             self._ramp_pending = True
         if source == 'auto':
@@ -256,19 +317,73 @@ class Arbitration:
                 cmd = tuple(v * scale for v in cmd)
         return source, cmd
 
-    def state(self, now):
-        """What ``~/state`` publishes: input, rc decode and the hold set."""
+    def _track_input(self, source, now):
+        """Remember when and why the source changed (for ``~/state``)."""
+        if source == self._input:
+            return
+        previous, self._input, self._input_since = self._input, source, now
+        if source == 'rc':
+            self._cause = 'rc_stick' if self.latched else 'rc_switch'
+        elif source == 'hold':
+            first = min(self.holds.values(), key=lambda h: h['since'], default=None)
+            cause = first['cause'] if first else 'duplicate'
+            self._cause = STATE_CAUSES.get(cause, cause)
+        elif source == 'auto' and previous == 'hold':
+            self._cause = 'release'
+        else:
+            self._cause = source if source in ('manual', 'auto') else 'idle'
+
+    def _rc_rate(self):
+        """``(rate_hz, interval_p95_s)`` over the last frames, or Nones."""
+        if not self._intervals:
+            return None, None
+        ordered = sorted(self._intervals)
+        p95 = ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))]
+        return len(ordered) / sum(ordered), p95
+
+    @staticmethod
+    def _age(stamp, now):
+        return None if stamp is None else round(now - stamp, 3)
+
+    def state(self, now, wall_ns=None, pipeline_ms=None):
+        """What ``~/state`` publishes (authority.md 2.3), minus schema/seq/t_ns.
+
+        Times here are the node's monotonic seconds, which no other host can
+        read; given ``wall_ns`` (wall clock at ``now``) each ``since`` is also
+        published as ``since_ns`` on the wall clock.
+        """
         source, _ = self.select(now)
+
+        def wall(stamp):
+            return None if wall_ns is None or stamp is None else int(
+                wall_ns - (now - stamp) * 1e9)
+
         holds = sorted(self.holds.values(), key=lambda h: h['since'])
         if self.duplicate:
             holds.append({'cause': 'duplicate', 'by': 'mux', 'since': self._since,
                           'token': None})
-        return {'input': source,
-                'rc': {'valid': self.valid(now),
-                       'mode': self.mode if self.valid(now) else None,
-                       'latched': self.latched},
+        valid = self.valid(now)
+        rate, p95 = self._rc_rate()
+        pwm = self._channel(self.channels, self.mode_ch)
+        hold = None
+        if holds:
+            hold = {k: holds[0][k] for k in ('by', 'cause')}
+            hold['since_ns'] = wall(holds[0]['since'])
+        return {'input': source, 'since_ns': wall(self._input_since),
+                'cause': self._cause, 'hold': hold,
+                'rc': {'valid': valid, 'mode': self.mode if valid else None,
+                       'latched': self.latched, 'stick': self.latched,
+                       'pwm_mode': pwm, 'rate_hz': rate and round(rate, 1),
+                       'interval_p95_s': p95 and round(p95, 3),
+                       'age_s': self._age(self.rc_time, now),
+                       'stop_edge': 'rc_stop' in self.holds},
+                'manual': {'age_s': self._age(self.manual_time, now), 'node': None},
+                'auto': {'age_s': self._age(self.auto_time, now),
+                         'active': self._fresh(self.auto_time, now)},
+                'rejected': self.rejected, 'pipeline_ms': pipeline_ms,
                 # The token is a secret of the holder: only its presence shows.
                 'holds': [{**{k: v for k, v in h.items() if k != 'token'},
+                           'since_ns': wall(h['since']),
                            'has_token': h['token'] is not None}
                           for h in holds],
                 'last_release': self.last_release}

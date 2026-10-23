@@ -12,7 +12,10 @@ def frame(mode=HIGH, sticks=(1500, 1500, 1500, 1500), arm=1900):
 
 
 def boat():
-    return Arbitration()
+    """A mux that has been running a while (no start-up ramp pending)."""
+    a = Arbitration()
+    a._ramp_pending = False
+    return a
 
 
 def latch(a):
@@ -300,3 +303,78 @@ def test_duplicate_cleared_resumes_through_the_ramp():
     a.update_auto((1, 0, 0), 1.4)
     source, cmd = a.select(1.6)
     assert source == 'auto' and 0 < cmd[0] < 1
+
+
+@pytest.mark.parametrize('cause', ['', 5, None])
+def test_hold_needs_a_named_cause(cause):
+    a = boat()
+    assert a.request('hold', cause, 'tui', 0)[0] is False
+    assert not a.holds
+
+
+def test_config_applies_when_idle_and_pends_during_rc():
+    a = boat()
+    a.update_rc(frame(mode=LOW, sticks=(1500, 1900, 1500, 1500)), 0)
+    assert a.select(0.01)[0] == 'rc'
+    assert a.apply_config({'mode_ch': 7, 'stop_ch': 5}, 0.01) is False
+    assert (a.mode_ch, a.stop_ch) == (8, 6)
+    assert a.select(5)[0] in ('idle', 'hold')      # the frame went stale
+    assert a.apply_config({'mode_ch': 7, 'stop_ch': 5}, 5) is True
+    assert (a.mode_ch, a.stop_ch) == (7, 5)
+
+
+def test_bad_layout_is_rejected():
+    for section in ({'mode_ch': 0}, {'modes': [0, 4]}, {'bogus': 1}):
+        with pytest.raises((ValueError, TypeError)):
+            boat().apply_config(section, 0)
+
+
+def test_first_auto_after_start_ramps_in():
+    a = Arbitration(ramp=1.0)
+    a.update_auto((1.0, 0.0, 0.0), 100.0)
+    assert a.select(100.0) == ('auto', (0.0, 0.0, 0.0))
+    assert a.select(100.5)[1][0] == pytest.approx(0.5)
+
+
+def test_adopted_hold_blocks_auto_and_keeps_its_token():
+    a = Arbitration()
+    a.request('hold', 'apply', 'config', 0, token='t1')
+    b = Arbitration()
+    b.adopt_holds(a.holds, 5.0)
+    b.update_auto((1.0, 0.0, 0.0), 5.0)
+    assert b.select(5.0)[0] == 'hold'
+    assert b.request('release', 'apply', 'x', 6.0, token='t1')[0]
+
+
+STATE_FIELDS = {'input', 'since_ns', 'cause', 'hold', 'rc', 'manual', 'auto',
+                'rejected', 'pipeline_ms', 'holds', 'last_release'}
+RC_FIELDS = {'valid', 'mode', 'latched', 'stick', 'pwm_mode', 'rate_hz',
+             'interval_p95_s', 'age_s', 'stop_edge'}
+
+
+def test_state_has_the_authority_fields_and_wall_clock_times():
+    a = Arbitration()
+    for i in range(5):
+        a.update_rc([1500, 1500, 1500, 1500, 1500, 1800, 1500, 1100], i * 0.04)
+        a.select(i * 0.04)            # the node selects on every frame
+    state = a.state(0.2, wall_ns=10**18, pipeline_ms=0.8)
+    assert STATE_FIELDS <= set(state) and RC_FIELDS <= set(state['rc'])
+    assert state['input'] == 'rc' and state['cause'] == 'rc_switch'
+    assert state['rc']['pwm_mode'] == 1100 and state['rc']['rate_hz'] == 25.0
+    assert state['pipeline_ms'] == 0.8 and state['auto'] == {'age_s': None, 'active': False}
+    assert state['since_ns'] == 10**18 - int(0.2e9)
+
+
+def test_state_cause_names_the_hold_and_the_release():
+    a = Arbitration()
+    a.update_rc([1500, 1500, 1500, 1500, 1500, 1800, 1500, 1500], 0.0)   # HOLD switch
+    state = a.state(0.01, wall_ns=10**18)
+    assert state['cause'] == 'rc_switch' and state['hold']['by'] == 'rc'
+    assert state['holds'][0]['since_ns'] == 10**18 - int(0.01e9)
+    b = Arbitration()
+    b.request('hold', 'tui', 'tui', 0.0)
+    b.update_auto((0.1, 0, 0), 0.1)
+    assert b.state(0.1)['cause'] == 'tui'
+    b.request('release', 'tui', 'tui', 0.2)
+    b.update_auto((0.1, 0, 0), 0.2)
+    assert b.state(0.2)['cause'] == 'release'
