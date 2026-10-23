@@ -18,8 +18,10 @@ output) decides which thruster each drives. The boat uses `[1, 3, 2, 4]`.
 | MOSFET enable | 13 | GPIO3_D5 | - | `mosfet_chip: gpio3`, `mosfet_line: 29` (active high) |
 | Signal ground | 6 | | | |
 
+The table is `odroid_pwm.J2_PINS`, which the TUI also reads.
 `pwmchipN` numbers are allocated at boot; the platform glob is stable. `gpio3` is a
-bank label resolved to `/dev/gpiochipN` at runtime (line = 8*bank-letter + index, D5 = 29).
+bank label resolved to `/dev/gpiochipN` at runtime (line = 8*bank-letter + index,
+D5 = 29).
 The MOSFET enable moved from pin 11 (GPIO3_D4, line 28) to pin 13 (GPIO3_D5) when the
 harness was rewired.
 
@@ -137,8 +139,9 @@ without a calibrated velocity controller.
 It subscribes to `cmd_vel` (`geometry_msgs/msg/Twist`): `linear.x` is forward,
 `linear.y` is port/left, and `angular.z` is counterclockwise. A 500 ms command
 timeout returns every channel to neutral. Relevant parameters are
-`frequency`, `command_timeout`, `channel_map`, `thruster_matrix`, `decoupling`,
-`pwm_chips`, `pwm_channels`, `mosfet_chip`, and `mosfet_line`.
+`command_timeout`, `channel_map`, `thruster_matrix`, `decoupling`, `reversed`,
+`output_backend`, `pwm_topic`, `pwm_chips`, `pwm_channels`, `mosfet_chip`,
+`mosfet_line` and `mosfet_active_high`.
 
 The default mixer rows are FL, FR, RR, RL and columns are surge, sway, yaw:
 
@@ -151,16 +154,21 @@ RL  +1  +1  -1
 
 The mixer is the geometry and stays editable. `decoupling` (3×3, identity by
 default) is applied to the command first and cancels the cross-coupling the
-characterization measured. Results are proportionally desaturated before conversion to 1100--1900 us.
-Use `channel_map` to map canonical positions to physical outputs, for example
-`[2,4,1,3]`.
+characterization measured. `decoupling_negative` (default unset, same as
+`decoupling`) supplies the columns for an axis commanded below zero when the
+coupling is one-sided. Results are proportionally desaturated before conversion
+to 1100--1900 us. Use `channel_map` to map canonical positions to physical
+outputs, for example `[2,4,1,3]`.
 
 `reversed` (FL, FR, RR, RL booleans) flips a thruster that is wired or mounted
 backwards; `thruster_identify` and the test suite's thruster set record it.
-When started with `config_file`, the node reloads `channel_map`,
-`thruster_matrix`, `decoupling`, `reversed` and `command_timeout` within a second of the YAML
-changing, without disarming; pin and backend changes need a restart. For bench
-tests it also takes raw pulses per physical output on `~/test_pulses`
+When started with `config_file`, the node applies edits to the YAML within a
+second, without disarming; only the keys the file changed, so a launch override
+survives an unrelated edit. A pin, MOSFET or backend edit moves the outputs:
+neutral, ESC power off, old channels released, new ones opened at neutral, power
+on. If the new outputs fail to open, the old ones reopen and the error is
+logged. The node then holds neutral until the next command. For bench tests it
+also takes raw pulses per physical output on `~/test_pulses`
 (`std_msgs/msg/UInt16MultiArray`, 1100-1900 us), under the same watchdog.
 
 ### Simulator outputs
@@ -217,6 +225,8 @@ ros2 run mhseals_hardware thruster_pwm_node --ros-args -r cmd_vel:=/cmd_vel_effo
 
 `ros2 run mhseals_testing boat_test --velocity-control` arms both. The integral
 trim is bounded and the watchdog always returns the outputs to neutral.
+With `config_file` it rebuilds its model within a second of the YAML changing, and
+holds neutral effort while the new model is invalid.
 
 For deadman keyboard control from any machine on the same ROS domain:
 
