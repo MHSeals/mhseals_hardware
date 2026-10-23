@@ -1,5 +1,7 @@
 """Shared, validated hardware configuration; loading never opens GPIO/PWM."""
 
+import contextlib
+import fcntl
 import math
 import os
 from pathlib import Path
@@ -51,6 +53,17 @@ def validate_config(config):
             if any(not isinstance(value, (int, float)) or not math.isfinite(value)
                    for value in row.values()):
                 raise ValueError('characterization.velocity_gain values must be finite')
+    curves = characterization.get('speed_curves')
+    if curves:
+        if not isinstance(curves, dict):
+            raise ValueError('characterization.speed_curves must be a mapping')
+        for key, curve in curves.items():
+            if key not in ('surge+', 'surge-', 'sway+', 'sway-', 'yaw+', 'yaw-'):
+                raise ValueError(f'characterization.speed_curves has unknown direction {key}')
+            if not isinstance(curve, dict) or any(
+                    not isinstance(curve.get(term), (int, float)) or
+                    not math.isfinite(curve[term]) for term in ('d1', 'd2')):
+                raise ValueError(f'characterization.speed_curves.{key} needs finite d1 and d2')
     bias = characterization.get('mechanical_bias')
     if bias and (not isinstance(bias, dict) or any(
             axis not in bias or not isinstance(bias[axis], (int, float)) or
@@ -148,6 +161,11 @@ def _merge_overrides(overrides):
     if unknown:
         raise ValueError(f'unknown hardware settings: {sorted(unknown)}')
     config = validate_config(dict(defaults, **overrides))
+    # ROS array parameters are typed by their elements: ints or a mix would declare the
+    # wrong type (or crash), so every matrix is a plain list of floats.
+    for key in ('thruster_matrix', 'decoupling', 'decoupling_negative'):
+        if config.get(key) is not None:
+            config[key] = [float(v) for v in config[key]]
     # Unset means "the same as decoupling". Filled in here so the driver always has a
     # concrete, declared parameter; written back out as null while it still matches.
     if config.get('decoupling_negative') is None:
@@ -183,9 +201,27 @@ def save_config(config, path=None):
     return _write_config(normalized, target)
 
 
+@contextlib.contextmanager
+def _locked(target):
+    """Serialize read-modify-write across processes.
+
+    The lock is a sidecar file: the config itself is replaced atomically, so
+    locking it would lock a stale inode.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target.parent / f'.{target.name}.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def update_config(changes, path=None):
     """Persist only explicit overrides, retaining existing operator settings."""
     target = config_path(path)
+    with _locked(target):
+        return _update_locked(changes, target)
+
+
+def _update_locked(changes, target):
     overrides = _read_overrides(target)
     # A negative C equal to decoupling was following it: keep following, not split.
     if _follows(overrides.get('decoupling_negative'), _merge_overrides(overrides)['decoupling']):
