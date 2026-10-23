@@ -19,7 +19,7 @@ from mhseals_hardware.configuration import load_config
 from mhseals_hardware.manual_state import ManualState
 
 
-def manual_panel(active='NEUTRAL', amplitude=0.25, event_mode=False):
+def manual_panel(active='NEUTRAL', amplitude=0.25, chords=False):
     """Render controls and the currently commanded direction."""
     return Panel(
         '[bold]W/S or ↑/↓[/] forward/reverse    '
@@ -28,10 +28,10 @@ def manual_panel(active='NEUTRAL', amplitude=0.25, event_mode=False):
         '[bold]Space[/] stop    [bold]X[/] return\n\n'
         f'Command: [yellow]{active}[/]    Speed: {amplitude:.0%} '
         '([bold]+/-[/] adjust by 5%)\n' +
-        ('[dim]Multi-key mode: W+D diagonal; arrows add yaw. Release stops each key.[/]'
-         if event_mode else
-         '[yellow]Single-key fallback: terminal has not sent key events. '
-         'Use a Kitty-protocol terminal for held-key combinations.[/]') +
+        ('[dim]Chords: hold W+D, add ←/→. Each key stops on its own release.[/]'
+         if chords else
+         '[yellow]Single key: this terminal (or tmux) reports no releases; '
+         'newest key drives.[/]') +
         '\n[dim]Space clears all motion. Input timeout clears held keys; '
         'release and press again to re-arm.[/]',
         title='Manual control', border_style='yellow')
@@ -45,10 +45,10 @@ def publish_manual(message_publisher, command=(0.0, 0.0, 0.0)):
 
 
 def run_manual(message_publisher, console=None, amplitude=0.25,
-               deadman_timeout=0.15, initial_timeout=0.65, status_panel=None):
+               deadman_timeout=0.15, initial_timeout=0.65, status_panel=None, yaw_scale=0.5):
     """Run manual control until X, always finishing with a neutral command."""
     console = console or Console()
-    state = ManualState(amplitude, deadman_timeout, initial_timeout)
+    state = ManualState(amplitude, deadman_timeout, initial_timeout, yaw_scale)
     try:
         with KeyReader(report_events=True) as keys, Live(
                 manual_panel(amplitude=amplitude), console=console,
@@ -72,7 +72,7 @@ def run_manual(message_publisher, console=None, amplitude=0.25,
                                  zip(('SURGE', 'SWAY', 'YAW'), command) if value)
                 publish_manual(message_publisher, command)
                 render = status_panel or manual_panel
-                live.update(render(label or 'NEUTRAL', state.amplitude, state.event_mode))
+                live.update(render(label or 'NEUTRAL', state.amplitude, state.chords))
     finally:
         publish_manual(message_publisher)
 
@@ -98,7 +98,8 @@ def main(args=None):
             run_manual(SimpleNamespace(publish=lambda message: None), console,
                        amplitude=config['manual_amplitude'],
                        deadman_timeout=config['manual_repeat_timeout'],
-                       initial_timeout=config['manual_initial_timeout'])
+                       initial_timeout=config['manual_initial_timeout'],
+                       yaw_scale=config['manual_yaw_scale'])
         except (KeyboardInterrupt, EOFError):
             pass
         return
@@ -116,7 +117,8 @@ def main(args=None):
     try:
         run_manual(publisher, amplitude=config['manual_amplitude'],
                    deadman_timeout=config['manual_repeat_timeout'],
-                   initial_timeout=config['manual_initial_timeout'])
+                   initial_timeout=config['manual_initial_timeout'],
+                   yaw_scale=config['manual_yaw_scale'])
     except (KeyboardInterrupt, EOFError):
         pass
     finally:
