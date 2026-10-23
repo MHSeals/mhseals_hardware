@@ -239,7 +239,8 @@ Space stops, and X exits. `+`/`-` changes thrust speed in 5% steps. In
 `boat_test` manual mode, WASD and the arrows are reserved for motion.
 Keys combine when the terminal reports key releases (Kitty protocol, also over
 SSH): hold W+D for a diagonal and add ←/→ to rotate; each key stops on its own
-release. Otherwise (tmux, plain terminals) the newest key drives alone and stops
+release, but a key still held stops about 2 s after another key's release (terminals
+do not resume repeating it), so press it again. Otherwise (tmux, plain terminals) the newest key drives alone and stops
 when its repeats stop, after an initial-repeat grace. The display shows which mode
 is active. Diagonals are normalized, yaw runs at `manual_yaw_scale` (0.5), and the
 mixer scales all thrusters together near full effort. Space always stops at once.
@@ -262,8 +263,9 @@ Shared YAML configuration, pin persistence, and keyboard behavior are documented
 in this README. The operator commands are
 `keyboard_control` (cmd_vel keyboard publisher), `thruster_pwm_node` (real
 outputs), `thruster_test` (direct PWM test), `thruster_identify` (output mapping),
-`calibrated_velocity_controller` (m/s to effort), and `remote_controller` (MAVROS
-RC input). Run only one cmd_vel controller.
+`calibrated_velocity_controller` (m/s to effort), and `command_mux` (MAVROS RC input,
+`/cmd_vel/manual` and `/cmd_vel` arbitrated into `/cmd_vel/applied`; the ch6 stop
+switch holds, it is not a kill). Run only one cmd_vel controller.
 
 Run the ROS-independent tests with:
 
