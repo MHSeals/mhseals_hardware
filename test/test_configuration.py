@@ -119,6 +119,25 @@ def test_watcher_ignores_a_half_written_file(tmp_path):
     assert config['reversed'] == [True, False, False, False]
 
 
+@pytest.mark.parametrize('text', [
+    'reversed: [true, false\n',  # unterminated flow sequence: a half-saved file
+    'channel_map: 5\n',
+    'pwm_channels: 5\n',
+    'characterization: {motion_limits: [\n',
+])
+def test_watcher_reports_yaml_and_type_errors_as_value_error(tmp_path, text):
+    path = tmp_path / 'hardware.yaml'
+    path.write_text('command_timeout: 0.4\n')
+    os.utime(path, ns=(1, 1))
+    watch = ConfigWatcher(path)
+    path.write_text(text)
+    os.utime(path, ns=(2, 2))
+    assert watch.poll() is None
+    with pytest.raises(ValueError):
+        watch.poll()
+    assert watch.poll() is None
+
+
 def test_unset_negative_decoupling_follows_decoupling_and_is_not_frozen_on_save(tmp_path):
     import yaml
     from mhseals_hardware.configuration import single_decoupling
@@ -168,6 +187,13 @@ def test_matrices_are_normalized_to_floats(key, values, tmp_path):
     assert all(type(v) is float for v in loaded)
 
 
+@pytest.mark.parametrize('key', ['command_timeout', 'manual_amplitude', 'manual_yaw_scale'])
+def test_integer_scalars_keep_the_float_default_type(key, tmp_path):
+    path = tmp_path / 'hardware.yaml'
+    path.write_text(f'{key}: 1\n')
+    assert type(load_config(path)[key]) is float
+
+
 def _update_many(path, key, value, count):
     from mhseals_hardware.configuration import update_config
     for _ in range(count):
@@ -188,3 +214,16 @@ def test_concurrent_updates_do_not_lose_edits(tmp_path):
         job.join()
     config = load_config(path)
     assert config['decoupling'][6] == 0.3 and config['manual_amplitude'] == 0.4
+
+
+@pytest.mark.parametrize('text', ['reversed: [true, false', 'manual_amplitude: "x"\n'])
+def test_watcher_turns_a_syntax_or_type_error_into_value_error(text, tmp_path):
+    path = tmp_path / 'hardware.yaml'
+    path.write_text('command_timeout: 0.4\n')
+    os.utime(path, ns=(1, 1))
+    watch = ConfigWatcher(path)
+    path.write_text(text)
+    os.utime(path, ns=(2, 2))
+    assert watch.poll() is None
+    with pytest.raises(ValueError):
+        watch.poll()

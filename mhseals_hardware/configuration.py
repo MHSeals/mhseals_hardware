@@ -146,12 +146,19 @@ class ConfigWatcher:
         return st.st_mtime_ns, st.st_size, st.st_ino
 
     def poll(self):
-        """The new config after a settled edit, else None; raises OSError/ValueError/KeyError on a bad one."""
+        """The new config after a settled edit, else None; raises OSError/ValueError/KeyError on a bad one.
+
+        YAML syntax errors and wrong-typed values surface as ValueError, so a typo in a
+        live edit is rejected by the callers instead of killing the node.
+        """
         key, previous, self.seen = self._stat(), self.seen, self._stat()
         if key is None or key == self.mtime or key != previous:
             return None
         self.mtime = key
-        return load_config(self.path)
+        try:
+            return load_config(self.path)
+        except (yaml.YAMLError, TypeError) as error:
+            raise ValueError(f'invalid hardware YAML: {error}') from error
 
 
 def _read_overrides(path):
@@ -172,6 +179,11 @@ def _merge_overrides(overrides):
     for key in ('thruster_matrix', 'decoupling', 'decoupling_negative'):
         if config.get(key) is not None:
             config[key] = [float(v) for v in config[key]]
+    # A scalar written as 1 where the default is 1.0 would declare an integer parameter that
+    # a later float edit cannot change; keep the default's float type.
+    for key, default in defaults.items():
+        if type(default) is float and type(config[key]) is int:
+            config[key] = float(config[key])
     # Unset means "the same as decoupling". Filled in here so the driver always has a
     # concrete, declared parameter; written back out as null while it still matches.
     if config.get('decoupling_negative') is None:
