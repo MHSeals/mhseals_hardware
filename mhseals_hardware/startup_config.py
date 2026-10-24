@@ -10,6 +10,7 @@ from pathlib import Path
 
 from mhseals_config._evidence import Recipe
 from mhseals_config.resolver import Field, parse, resolve
+from mhseals_hardware.resources import config_resource
 from mhseals_hardware.configuration import _merge_overrides, load_defaults
 from mhseals_hardware.control_validation import controller_section
 from mhseals_hardware.thruster_mixer import mix_thrusters, validate_mixer
@@ -35,15 +36,22 @@ def parse_layer(text, source, layer, fields):
 
     numeric_fields = dict(fields)
     root = yaml.compose(text)
-    def walk(node, prefix=''):
+    def walk(node, prefix='', ancestors=frozenset()):
+        # Preprocessing must leave malformed graphs to the located strict parser.
+        if id(node) in ancestors:
+            return
+        ancestors = ancestors | {id(node)}
         if isinstance(node, yaml.MappingNode):
             for key, value in node.value:
+                if key.tag != 'tag:yaml.org,2002:str':
+                    continue
                 name = prefix + key.value
                 if (name in fields and fields[name].kind is float
                         and value.tag == 'tag:yaml.org,2002:int'):
                     numeric_fields[name] = replace(fields[name], kind=int)
-                elif name not in fields:
-                    walk(value, name + '.')
+                elif name not in fields and any(
+                        field.startswith(name + '.') for field in fields):
+                    walk(value, name + '.', ancestors)
     walk(root)
     assignments = parse(text, source, layer, numeric_fields)
     return tuple(replace(item, value=float(item.value))
@@ -52,7 +60,7 @@ def parse_layer(text, source, layer, fields):
 
 def compile_inputs(operator=None, *, profile=None, session=None):
     """Compile B separately from S with located package/profile/operator origins."""
-    defaults_path = Path(__file__).with_name('config') / 'default.yaml'
+    defaults_path = config_resource('default.yaml')
     defaults = load_defaults()
     fields = {key: Field(type(value), nullable=value is None)
               for key, value in defaults.items()}
