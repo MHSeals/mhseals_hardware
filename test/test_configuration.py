@@ -150,17 +150,12 @@ def test_watcher_reports_yaml_and_type_errors_as_value_error(tmp_path, text):
 
 def test_unset_negative_decoupling_follows_decoupling_and_is_not_frozen_on_save(tmp_path):
     import yaml
-    from mhseals_hardware.configuration import single_decoupling
     path = tmp_path / 'hardware.yaml'
     path.write_text(yaml.safe_dump({'decoupling': [1, 0, 0, 0, 1, 0, .1, 0, 1]}))
     config = load_config(path)
     assert config['decoupling_negative'] == [1, 0, 0, 0, 1, 0, .1, 0, 1]
     save_config(config, path)
     assert yaml.safe_load(path.read_text())['decoupling_negative'] is None
-    assert single_decoupling(config) == config['decoupling']
-    config['decoupling_negative'] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
-    with pytest.raises(ValueError, match='sign-split'):
-        single_decoupling(config)
 
 
 def test_update_keeps_a_following_negative_following_and_a_real_split(tmp_path):
@@ -247,3 +242,17 @@ def test_command_mux_section_is_validated(tmp_path):
         path.write_text(text)
         with pytest.raises(ValueError):
             load_config(path)
+
+
+def test_hardware_epoch_defaults_to_zero_and_can_be_bumped(tmp_path):
+    path = tmp_path / 'hardware.yaml'
+    path.write_text('')
+    assert load_config(str(path))['hardware_epoch'] == 0
+    update_config({'hardware_epoch': 3}, str(path))
+    assert load_config(str(path))['hardware_epoch'] == 3
+
+
+@pytest.mark.parametrize('value', [-1, 1.5, '2', True, None])
+def test_invalid_hardware_epoch_fails(value, tmp_path):
+    with pytest.raises(ValueError, match='hardware_epoch'):
+        update_config({'hardware_epoch': value}, str(tmp_path / 'hardware.yaml'))
