@@ -181,12 +181,35 @@ class ConfigWatcher:
 
 
 def _read_overrides(path):
-    overrides = yaml.safe_load(path.read_text()) if path.exists() else {}
-    # An empty or comment-only file is "no overrides", like a missing one.
-    if overrides is None:
-        overrides = {}
-    if not isinstance(overrides, dict):
-        raise ValueError('hardware YAML must be a mapping')
+    """Parse the operator file's overrides with the core strict resolver.
+
+    Duplicate, merge, recursive and unknown keys are refused with their located
+    source, as in managed startup; every refusal is a ValueError.
+    """
+    if not path.exists():
+        return {}
+    from mhseals_hardware.startup_config import hardware_fields, parse_layer, plain
+
+    text = path.read_text()
+    try:
+        # An empty or comment-only file is "no overrides", like a missing one.
+        if yaml.compose(text) is None:
+            return {}
+        assignments = parse_layer(text, str(path), 'operator', hardware_fields())
+    except yaml.YAMLError as error:
+        raise ValueError(f'invalid hardware YAML: {error}') from error
+    except ValueError as error:
+        unknown = re.match(r'unknown key (.+?) at (.*)', str(error), re.S)
+        if unknown:  # keep the established wording of this refusal
+            raise ValueError(f'unknown hardware settings: [{unknown[1]!r}] at {unknown[2]}') from error
+        raise
+    overrides = {}
+    for item in assignments:
+        value = plain(item.value)
+        if item.key.startswith('controller.'):
+            overrides.setdefault('controller', {})[item.key[len('controller.'):]] = value
+        else:
+            overrides[item.key] = value
     return overrides
 
 
@@ -201,6 +224,11 @@ def _merge_overrides(overrides):
         if not isinstance(section, dict):
             raise ValueError('controller must be a mapping')
         combined['controller'] = dict(defaults['controller'], **section)
+    if 'command_mux' in overrides:
+        section = overrides['command_mux']
+        if not isinstance(section, dict):
+            raise ValueError('command_mux must be a mapping')
+        combined['command_mux'] = dict(defaults['command_mux'], **section)
     config = validate_config(combined)
     # ROS array parameters are typed by their elements: ints or a mix would declare the
     # wrong type (or crash), so every matrix is a plain list of floats.
