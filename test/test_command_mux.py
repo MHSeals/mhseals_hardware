@@ -51,9 +51,11 @@ def test_reload_during_rc_pends_until_idle(tmp_path):
         frame = RCIn()
         frame.channels = [1500, 2000, 1500, 1500, 1500, 1800, 1500, 1100]
         node._rc(frame)
-        node.watch.poll = lambda: {'command_mux': {'mode_ch': 7}}
+        # ConfigWatcher.poll returns the full merged section, as load_config does.
+        section = dict(node._effective_section, mode_ch=7)
+        node.watch.poll = lambda: {'command_mux': section}
         node.reload_callback()
-        assert node.arbitration.mode_ch == 8 and node.pending == {'mode_ch': 7}
+        assert node.arbitration.mode_ch == 8 and node.pending == section
         node.arbitration.rc_time = -10        # the frame goes stale
         node.watch.poll = lambda: None
         node.reload_callback()
