@@ -53,7 +53,7 @@ RESTART_KEYS = OUTPUT_KEYS + ('frequency', 'channel_map', 'reversed', 'thruster_
                               'decoupling', 'decoupling_negative', 'reverse_thrust_ratio',
                               'characterization', 'hardware_epoch', 'estop_cuts_power',
                               'estop_on_rc_loss', 'mosfet_heartbeat_hz')
-LIVE_KEYS = ('command_timeout', 'command_mux')  # command_mux: the e-stop channel follows the mux
+LIVE_KEYS = ('command_timeout', 'command_mux')  # command_mux less its channels (see reload)
 STATUS_QOS = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                         durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
 GUARD_QOS = STATUS_QOS  # the mux ~/state is latched the same way
@@ -88,6 +88,14 @@ class ThrusterPWMNode(Node):
         self.apply(self.config)
         # Opening arms the ESCs at neutral; destroy_node disarms them.
         self.outputs = make_outputs(self.config, node=self).open()
+        try:
+            self._start()
+        except BaseException:
+            self.outputs.close()  # run_node never gets a node to destroy
+            raise
+
+    def _start(self):
+        """Everything after the outputs open; a failure here closes them again."""
         self.estop = RemoteEstop(self.outputs, self.config['command_mux'],
                                  self.config['estop_cuts_power'], self.config['estop_on_rc_loss'])
         self.last_beat = None
@@ -171,8 +179,13 @@ class ThrusterPWMNode(Node):
         if config is None:
             return
         self.requested_config = config
-        self.pending_restart_keys = sorted(key for key in RESTART_KEYS
-                                           if config.get(key) != self.file_config.get(key))
+        # The mux defers a stop or mode channel remap until nothing drives; this node can't
+        # tell when that is, so the e-stop takes those two only on a restart.
+        mux, old_mux = config.get('command_mux') or {}, self.file_config.get('command_mux') or {}
+        self.pending_restart_keys = sorted(
+            [key for key in RESTART_KEYS if config.get(key) != self.file_config.get(key)] +
+            ['command_mux.' + key for key in ('mode_ch', 'stop_ch')
+             if mux.get(key) != old_mux.get(key)])
         if self.pending_restart_keys:
             self.error = 'restart required: ' + ', '.join(self.pending_restart_keys)
             self.get_logger().error(self.error)
@@ -332,10 +345,21 @@ class ThrusterPWMNode(Node):
         self.publish_status()
 
     def destroy_node(self):
+        # A second Ctrl+C or a SIGTERM must not cut the MOSFET-off and neutral writes short.
+        previous = {}
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            try:
+                previous[signum] = signal.signal(signum, signal.SIG_IGN)
+            except ValueError:  # not the main thread: nothing to ignore there
+                pass
         try:
             self.outputs.close()
         finally:
-            super().destroy_node()
+            try:
+                super().destroy_node()
+            finally:
+                for signum, handler in previous.items():
+                    signal.signal(signum, handler)
 
 
 def stop_on_sigterm(_signum, _frame):
