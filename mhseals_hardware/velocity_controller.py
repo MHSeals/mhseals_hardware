@@ -176,10 +176,20 @@ class VelocityController(Node):
         The mux sends zeros while it holds, which this law would hold position on, with
         the drift feed-forward and the kept integral still pushing. Only auto, manual or
         rc drive; anything else, or a state that can't be read, is neutral at once.
+        A hold placed while manual or auto drives is neutral too: the mux keeps reporting
+        manual until its last frame times out. The newest hold counts, so an older one
+        cannot hide it, and a key takeover after every hold still drives. RC outranks
+        holds in the mux and always drives; only the driver's e-stop latch stops it.
         """
         try:
-            held = json.loads(message.data)['input'] not in ('auto', 'manual', 'rc')
-        except (ValueError, TypeError, KeyError):
+            state = json.loads(message.data)
+            held = state['input'] not in ('auto', 'manual', 'rc')
+            holds = state.get('holds')
+            if holds and not held and state['input'] != 'rc':
+                starts = [h.get('since_ns') for h in holds]
+                since = state.get('since_ns')
+                held = since is None or None in starts or max(starts) >= since
+        except (ValueError, TypeError, KeyError, AttributeError):
             held = True
         with self._law_lock:
             if held and not self._held:
