@@ -25,7 +25,8 @@ def extract(file, name, **extra):
     cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name != '__init__']
     constants = [n for n in tree.body if isinstance(n, ast.Assign) and
                  any(isinstance(t, ast.Name) and t.id in
-                     ('LIVE_KEYS', 'RESTART_KEYS', 'PLANT_KEYS') for t in n.targets)]
+                     ('LIVE_KEYS', 'RESTART_KEYS', 'PLANT_KEYS', 'HEARTBEAT_STALL')
+                     for t in n.targets)]
     env = dict(globals(), SetParametersResult=lambda **kw: NS(**kw),
                String=lambda **kw: NS(**kw), Parameter=lambda name, **kw: NS(name=name, **kw),
                **extra)
@@ -44,7 +45,8 @@ def pwm():
     node.outputs, node.error, node.session = NS(), '', 'inert'
     node.events, node.statuses = [], []
     node.status_pub = NS(publish=lambda msg: node.statuses.append(json.loads(msg.data)))
-    node.get_logger = lambda: NS(info=node.events.append, error=node.events.append)
+    log = lambda message, **_: node.events.append(message)  # noqa: E731
+    node.get_logger = lambda: NS(info=log, error=log)
     node.declared, node.own_write = set(node.config), False
     node.has_parameter = lambda key: True
     node.get_parameter = lambda key: NS(value=node.config[key])
@@ -66,7 +68,8 @@ CHANGES = {
     'reversed': [True] * 4, 'thruster_matrix': [0.5] * 12, 'decoupling': [0.5] * 9,
     'decoupling_negative': [0.4] * 9, 'reverse_thrust_ratio': 0.5,
     'characterization': {'velocity_gain': {'surge': 2}},
-    'hardware_epoch': 1, 'estop_cuts_power': False,
+    'hardware_epoch': 1, 'estop_cuts_power': False, 'estop_on_rc_loss': False,
+    'mosfet_heartbeat_hz': 20,
 }
 
 
@@ -162,3 +165,85 @@ def test_estop_latch_refuses_drive_publishes_and_follows_the_stop_channel():
     node.drive([1600] * 4)
     node.rc_callback(NS(channels=run))            # switch back: still latched
     assert sent == ['neutral'] and node.estop.latched
+
+
+class Line:
+    """A held MOSFET enable recording its levels (heartbeat flips and the cut)."""
+
+    def __init__(self):
+        self.request, self.enabled, self.levels = object(), True, []
+
+    def set_enabled(self, enabled):
+        self.enabled = enabled
+        self.levels.append(enabled)
+
+    def beat(self):
+        if self.enabled:
+            self.levels.append('flip')
+
+
+def powered_node():
+    node, _ = pwm()
+    node.outputs.mosfet = Line()
+    node.outputs.neutral = lambda: None
+    node.estop = RemoteEstop(node.outputs, node.config['command_mux'])
+    return node
+
+
+def test_operator_estop_service_cuts_latches_and_reports():
+    node = powered_node()
+    response = node.estop_service(None, NS())
+    assert response.success and response.message == 'latched (operator)'
+    assert node.outputs.mosfet.levels == [False] and node.statuses[-1]['estop']['cause'] == 'operator'
+    assert node.estop_service(None, NS()).success      # repeat: still off, same cause
+    assert node.outputs.mosfet.levels == [False]
+
+
+def test_operator_estop_reports_a_failed_cut():
+    node = powered_node()
+
+    def broken(enabled):
+        raise OSError('line busy')
+    node.outputs.mosfet.set_enabled = broken
+    response = node.estop_service(None, NS())
+    assert not response.success and 'may still be on' in response.message
+    assert node.estop.latched
+
+
+def test_heartbeat_gap_latches_instead_of_resuming():
+    node = powered_node()
+    node.last_beat = None
+    node.heartbeat()                               # the first beat has no gap to judge
+    node.heartbeat()
+    assert node.outputs.mosfet.levels == ['flip', 'flip'] and not node.estop.latched
+    node.last_beat -= 0.2                          # the node stalled past the circuit timeout
+    node.heartbeat()
+    assert node.estop.cause == 'stall' and node.outputs.mosfet.levels[-1] is False
+    node.heartbeat()
+    assert node.outputs.mosfet.levels == ['flip', 'flip', False]
+
+
+def test_a_failed_cut_never_beats_and_the_watchdog_retries_it():
+    node = powered_node()
+    node.last_command_time, node.timed_out = time.monotonic(), False
+    attempts = []
+
+    def broken(enabled):
+        attempts.append(enabled)
+        raise OSError('line busy')
+    working, node.outputs.mosfet.set_enabled = node.outputs.mosfet.set_enabled, broken
+    node.last_beat = None
+    node.heartbeat()
+    assert not node.estop_service(None, NS()).success and node.estop.latched
+    assert node.outputs.mosfet.enabled                # the write failed: still powered
+    for _ in range(3):
+        node.heartbeat()                              # latched: never flips the line on
+    assert node.outputs.mosfet.levels == ['flip']
+    node.watchdog_callback()
+    assert attempts == [False, False]                 # the cut, then the watchdog's retry
+    node.outputs.mosfet.set_enabled = working
+    node.watchdog_callback()
+    assert node.outputs.mosfet.levels == ['flip', False] and not node.outputs.mosfet.enabled
+    node.watchdog_callback()
+    node.heartbeat()
+    assert node.outputs.mosfet.levels == ['flip', False]

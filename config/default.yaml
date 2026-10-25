@@ -17,6 +17,13 @@ mosfet_active_high: true
 # Remote e-stop: the command_mux.stop_ch falling edge also cuts ESC power through
 # the MOSFET and latches it off until the driver is re-armed (restarted).
 estop_cuts_power: true
+# Losing RC while it controls the boat (MANUAL or a stick takeover: frames invalid
+# or older than command_mux.rc_max_age) cuts and latches the same way.
+estop_on_rc_loss: true
+# Toggle the MOSFET enable at this rate while powered, for a heartbeat circuit
+# that drops the gate when the toggling stops (.handoff/specs/mosfet-heartbeat.md).
+# 0 = steady level (no heartbeat circuit fitted).
+mosfet_heartbeat_hz: 0.0
 command_timeout: 0.5
 # Canonical FL, FR, RR, RL -> physical output (1-based).
 channel_map: [1, 2, 3, 4]
@@ -86,6 +93,15 @@ controller:
   odom_timeout: 0.3
   command_timeout: 0.5
   drift_command_limit: 0.1
+  # m/s: the fastest current and wind drift the observer may believe, a backstop for
+  # contact with a dock or buoy, which reads as current. Keep it well below the slowest
+  # axis's full-effort speed (sway, usually), or it can't stop the effort reaching full.
+  drift_limit: 0.5
+  # m: the estimate grows only after the boat has been carried this far along the
+  # supposed current since it last got under way; the boat against a contact is not.
+  drift_carry: 0.02
   input_topic: /cmd_vel
   output_topic: /cmd_vel_effort
   odom_topic: /odom/local
+  # The command_mux ~/state: while it holds or idles the controller gives neutral effort.
+  mux_state_topic: /command_mux/state
