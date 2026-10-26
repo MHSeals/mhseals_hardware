@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from mhseals_hardware.keyboard import KeyReader, decode_key
-from mhseals_hardware.manual_state import ManualState
+from mhseals_hardware.manual_state import ManualState, drain
 
 
 def test_event_type_survives_decode():
@@ -46,8 +46,17 @@ def test_opposites_aliases_yaw_speed_and_releases():
     assert state.update('release:+', .07) == (.3, 0, .15)
 
 
-@pytest.mark.parametrize('stop', ['press:space', 'focus-out', None])
-def test_stop_and_timeout_cannot_rearm_from_repeat(stop):
+def test_a_timeout_without_a_release_rearms_from_the_next_repeat():
+    # Only the watchdog stopped d (a stalled link): its release was never seen, so it is still held.
+    state = ManualState()
+    state.update('press:w', 0)
+    state.update('press:d', .1)
+    assert state.update(None, 1) == (0, 0, 0)
+    assert state.update('repeat:d', 1.01) == (0, -.25, 0)
+
+
+@pytest.mark.parametrize('stop', ['press:space', 'focus-out'])
+def test_stop_cannot_rearm_from_repeat(stop):
     state = ManualState()
     state.update('press:w', 0)
     state.update('press:d', .1)
@@ -237,7 +246,7 @@ def test_actual_publish_loop_has_no_initial_neutral_and_finally_stops(disconnect
     messages = []
     publisher = SimpleNamespace(publish=lambda msg: messages.append(
         (clock.now, (msg.linear.x, msg.linear.y, msg.angular.z))))
-    scope = dict(ManualState=ManualState, KeyReader=Reader, Live=Live,
+    scope = dict(ManualState=ManualState, drain=drain, KeyReader=Reader, Live=Live,
                  Console=lambda: object(), Panel=lambda *a, **kw: a[0],
                  Twist=twist, time=SimpleNamespace(monotonic=lambda: clock.now))
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), 'exec'), scope)

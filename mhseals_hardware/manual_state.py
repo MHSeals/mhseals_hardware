@@ -1,6 +1,7 @@
 """Clock-injected deadman state; independent of ROS and terminal rendering."""
 
 import math
+import time
 
 MANUAL_KEYS = {
     'w': ('surge', 1.0), 'up': ('surge', 1.0),
@@ -15,6 +16,9 @@ ARROWS = ('up', 'down', 'left', 'right')
 # another is down or after it is released. After a release, the keys still
 # held are trusted for this long without a repeat; their release stops them.
 CHORD_HOLD = 2.0
+# A key reported held (Kitty) that only went quiet, with no release seen, is re-armed by its next
+# repeat within this long: one link stall must not end the hold until the key is pressed again.
+REARM_S = 2.0
 
 
 class ManualState:
@@ -45,12 +49,14 @@ class ManualState:
         self.deadline = 0.0
         self.held = set()   # keys that will report their release
         self.single = None  # the one key that won't: held while it repeats
+        self.lapsed = {}    # held keys the watchdog stopped without a release: name -> when
         self.chords = False
         self.focused = True
         self.command = (0.0, 0.0, 0.0)
 
     def update(self, key, now):
         if now >= self.deadline:
+            self.lapsed.update(dict.fromkeys(self.held, self.deadline))
             self.held.clear()
             self.single = None
         kind, _, name = (key or '').partition(':')
@@ -69,8 +75,10 @@ class ManualState:
             self.focused = True
         if name in ('space', 'focus-out', 'focus-in') and kind != 'release':
             self.held.clear()
+            self.lapsed.clear()   # a stop is never undone by the repeats that follow it
             self.single = None
         elif kind == 'release':
+            self.lapsed.pop(name, None)
             was_held = name in self.held
             self.held.discard(name)
             if name == self.single:
@@ -88,6 +96,9 @@ class ManualState:
         elif name in MANUAL_KEYS and self.focused:
             if name in self.held or name == self.single:
                 self.deadline = now + self.repeat_timeout
+            elif kind == 'repeat' and now - self.lapsed.pop(name, -math.inf) <= REARM_S:
+                self.held.add(name)   # still held: a repeat, and no release since it went quiet
+                self.deadline = now + self.repeat_timeout
             elif kind != 'repeat':  # never re-arm a stopped key from repeats alone
                 if self.chords and kind == 'press':
                     self.held.add(name)
@@ -104,3 +115,27 @@ class ManualState:
         self.command = (x / scale * self.amplitude, y / scale * self.amplitude,
                         yaw * self.amplitude * self.yaw_scale)
         return self.command
+
+
+DRAIN_S = 0.1   # s; a whole queued batch is read before publishing, bounded by time, not count
+EXIT_KEYS = ('x', 'm', 'escape', 'press:x', 'press:m', 'press:escape')
+STOP_KEYS = ('space', 'press:space', 'focus-out')
+
+
+def drain(keys, state, key, clock=time.monotonic):
+    """Feed ``key`` and everything already queued to ``state``: the command to publish, None to exit.
+
+    One coherent command per batch: no intermediate command goes out between a press and its
+    release, so a burst of stale repeats after a link stall meets its release first. Stop keys end
+    the batch at once; past DRAIN_S the rest stays queued for the next batch.
+    """
+    deadline = clock() + DRAIN_S
+    while True:
+        if key and key.lower() in EXIT_KEYS:
+            return None
+        command = state.update(key, clock())
+        if key is None or key in STOP_KEYS or clock() >= deadline:
+            return command
+        key = keys.read(timeout=0)
+        if key is None:
+            return command
