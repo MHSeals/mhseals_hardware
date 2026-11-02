@@ -263,22 +263,40 @@ def test_invalid_hardware_epoch_fails(value, tmp_path):
 
 @pytest.mark.parametrize('value', [0, 0.0, 10, 20.0, 100])
 def test_mosfet_heartbeat_is_off_or_fast_enough(value, tmp_path):
-    update_config({'mosfet_heartbeat_hz': value}, str(tmp_path / 'hardware.yaml'))
-    assert load_config(str(tmp_path / 'hardware.yaml'))['mosfet_heartbeat_hz'] == value
+    update_config({'mosfet_heartbeat': value}, str(tmp_path / 'hardware.yaml'))
+    assert load_config(str(tmp_path / 'hardware.yaml'))['mosfet_heartbeat'] == value
 
 
 @pytest.mark.parametrize('value', [0.5, 3.3, 9.99, -1, 101, float('nan'), True, '20'])
 def test_slow_or_invalid_mosfet_heartbeat_fails(value, tmp_path):
-    with pytest.raises(ValueError, match='mosfet_heartbeat_hz'):
-        update_config({'mosfet_heartbeat_hz': value}, str(tmp_path / 'hardware.yaml'))
+    with pytest.raises(ValueError, match='mosfet_heartbeat'):
+        update_config({'mosfet_heartbeat': value}, str(tmp_path / 'hardware.yaml'))
+
+
+def test_an_operator_file_with_the_old_heartbeat_key_loads_with_a_warning(tmp_path, caplog):
+    path = tmp_path / 'hardware.yaml'
+    path.write_text('mosfet_heartbeat_hz: 20\n')
+    with caplog.at_level('WARNING', logger='mhseals_hardware.configuration'):
+        assert load_config(str(path))['mosfet_heartbeat'] == 20
+    assert 'mosfet_heartbeat_hz is deprecated' in caplog.text
+    update_config({'frequency': load_config(str(path))['frequency']}, str(path))
+    assert 'mosfet_heartbeat_hz' not in path.read_text()
+    assert load_config(str(path))['mosfet_heartbeat'] == 20
+
+
+def test_an_operator_file_with_both_heartbeat_names_is_refused(tmp_path):
+    path = tmp_path / 'hardware.yaml'
+    path.write_text('mosfet_heartbeat_hz: 20\nmosfet_heartbeat: 30\n')
+    with pytest.raises(ValueError, match='keep mosfet_heartbeat'):
+        load_config(str(path))
 
 
 def test_schema_documents_the_mosfet_heartbeat_floor():
     from pathlib import Path
     import yaml
     schema = yaml.safe_load((Path(__file__).parents[1] / 'config/schema.yaml').read_text())
-    assert schema['mosfet_heartbeat_hz']['range'] == [0, 100]
-    assert '10-100' in schema['mosfet_heartbeat_hz']['doc']
+    assert schema['mosfet_heartbeat']['range'] == [0, 100]
+    assert '10-100' in schema['mosfet_heartbeat']['doc']
 
 
 def test_controller_partial_merge_and_independent_deadline(tmp_path):

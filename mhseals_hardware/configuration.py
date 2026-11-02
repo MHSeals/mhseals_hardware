@@ -5,6 +5,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -20,6 +21,12 @@ from mhseals_hardware.thruster_mixer import (
     validate_channel_map, validate_decoupling, validate_mixer, validate_reverse_ratio,
     validate_reversed,
 )
+
+# Renamed settings: an operator file still naming the old key loads it as the new one with a
+# deprecation warning (an operator file on the boat may predate the rename); naming both refuses.
+# The next write of the file (update_config) migrates it to the new name.
+RENAMED = {'mosfet_heartbeat_hz': 'mosfet_heartbeat'}
+log = logging.getLogger(__name__)
 
 
 def config_path(path=None):
@@ -114,10 +121,10 @@ def validate_config(config):
         if type(config[key]) is not bool:
             raise ValueError(f'{key} must be a boolean')
     # Under 10 Hz a flip is more than the driver's 0.15 s stall threshold away.
-    beat = config['mosfet_heartbeat_hz']
+    beat = config['mosfet_heartbeat']
     if type(beat) not in (int, float) or not math.isfinite(beat) or not (
             beat == 0 or 10 <= beat <= 100):
-        raise ValueError('mosfet_heartbeat_hz must be 0 (off) or within [10, 100]')
+        raise ValueError('mosfet_heartbeat must be 0 (off) or within [10, 100]')
     if not isinstance(config['mosfet_chip'], str) or not re.fullmatch(
             r'(?:/dev/gpiochip\d+|gpio\d+)', config['mosfet_chip']):
         raise ValueError('mosfet_chip must be a bank label (gpio3) or /dev/gpiochipN')
@@ -241,6 +248,15 @@ def _read_overrides(path):
     if not path.exists():
         return {}
     overrides = load_strict_yaml(path)
+    for old, new in RENAMED.items():
+        if old not in overrides:
+            continue
+        if new in overrides:
+            raise ValueError(f'{path}: {old} and {new} both set; {old} is the old name of {new}, '
+                             f'keep {new}')
+        log.warning('%s: %s is deprecated, read as %s (rename it; the next write does)',
+                    path, old, new)
+        overrides[new] = overrides.pop(old)
     unknown = sorted(set(overrides) - set(load_defaults()))
     if unknown:
         lines = {key.value: key.start_mark.line + 1 for key, _ in
