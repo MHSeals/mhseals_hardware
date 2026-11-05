@@ -28,6 +28,9 @@ from mhseals_hardware.thruster_mixer import (
 # deprecation warning (an operator file on the boat may predate the rename); naming both refuses.
 # The next write of the file (update_config) migrates it to the new name.
 RENAMED = {'mosfet_heartbeat_hz': 'mosfet_heartbeat'}
+# Settings moved to another section, (section, key): (section, key); read and migrated like RENAMED.
+MOVED = {('controller', 'odom_topic'): ('topics', 'odom'),
+         ('controller', 'obstacle_topic'): ('topics', 'obstacle')}
 # Removed settings an older operator file may still name: dropped on read with one warning, so
 # the file still arms. The next write of the file drops them.
 # The topic keys are now topics:, the two stage timeouts the one top-level command_timeout.
@@ -168,25 +171,28 @@ def load_config(path=None):
     ~/.config/mhseals/hardware.yaml. Unknown keys in either layer are rejected so
     typos fail loudly instead of being ignored.
     """
+    return load_layers(path)[0]
+
+
+def load_layers(path=None):
+    """``(config, channel_map source, vessel dir or None)`` from load_config's one read of each layer.
+
+    The source is the layer that supplied channel_map: the operator file (or arm snapshot), the
+    vessel, or defaults; the driver's ready line names it and the vessel dir.
+    """
     selected = config_path(path)
     if not selected.exists() and (path or os.environ.get('MHSEALS_HARDWARE_CONFIG')):
         raise FileNotFoundError(selected)
-    return _layered(_read_overrides(selected))
+    overrides, wiring = _read_overrides(selected), vessel.section('thrusters')
+    profile = vessel.directory() if wiring else None
+    source = (str(selected) if 'channel_map' in overrides
+              else f'vessel {profile}' if 'channel_map' in wiring else 'defaults')
+    return _layered(overrides, wiring), source, profile
 
 
-def channel_map_source(path=None):
-    """The layer that supplied channel_map: the operator file (or arm snapshot), the vessel, or defaults."""
-    selected = config_path(path)
-    if 'channel_map' in _read_overrides(selected):
-        return str(selected)
-    if 'channel_map' in vessel.section('thrusters'):
-        return f'vessel {vessel.directory()}'
-    return 'defaults'
-
-
-def _layered(overrides):
+def _layered(overrides, wiring=None):
     """The operator overrides merged over the vessel profile's thrusters: wiring and the defaults."""
-    wiring = vessel.section('thrusters')
+    wiring = vessel.section('thrusters') if wiring is None else wiring
     extra = sorted(set(wiring) - set(WIRING))
     if extra:
         raise ValueError(f'vessel profile thrusters: takes {", ".join(WIRING)}, not {extra}')
@@ -257,6 +263,18 @@ def _read_overrides(path):
         log.warning('%s: %s is deprecated, read as %s (rename it; the next write does)',
                     path, old, new)
         overrides[new] = overrides.pop(old)
+    for (section, old), (target, new) in MOVED.items():
+        values = overrides.get(section)
+        if not isinstance(values, dict) or old not in values:
+            continue
+        moved = overrides.get(target) if isinstance(overrides.get(target), dict) else {}
+        if new in moved:
+            raise ValueError(f'{path}: {section}.{old} and {target}.{new} both set; '
+                             f'{section}.{old} is the old home of {target}.{new}, keep {target}.{new}')
+        log.warning('%s: %s.%s is deprecated, read as %s.%s (move it; the next write does)',
+                    path, section, old, target, new)
+        overrides[section] = {k: v for k, v in values.items() if k != old}
+        overrides[target] = dict(moved, **{new: values[old]})
     gone = []
     for section, keys in OBSOLETE.items():
         values = overrides.get(section)
@@ -285,6 +303,23 @@ def declared(node, section, names=None):
     for name in names:
         node.declare_parameter(name, section[name])
     return dict(section, **{name: plain(node.get_parameter(name).value) for name in names})
+
+
+def moved_parameters(node, config):
+    """A ``-p`` for a MOVED key (an older arming argv) lands in its new home with one warning.
+
+    rclpy ignores an override for an undeclared name, so without this the binding would vanish silently.
+    """
+    for (_, old), (target, new) in MOVED.items():
+        node.declare_parameter(old, '')
+        value = node.get_parameter(old).value
+        node.undeclare_parameter(old)
+        if value:
+            node.get_logger().warning(
+                f'-p {old} is deprecated, read as {target}.{new} (set it in the snapshot)')
+            config[target] = dict(config[target], **{new: value})
+    topics_section(config['topics'])
+    return config
 
 
 def plain(value):
