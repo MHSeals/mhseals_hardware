@@ -2,6 +2,7 @@
 
 import array
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ import re
 
 import yaml
 
+from mhseals_hardware import vessel
 from mhseals_hardware.resources import config_resource
 from mhseals_hardware.command_arbitration import Arbitration
 from mhseals_hardware.control_validation import controller_section
@@ -26,6 +28,7 @@ from mhseals_hardware.thruster_mixer import (
 # deprecation warning (an operator file on the boat may predate the rename); naming both refuses.
 # The next write of the file (update_config) migrates it to the new name.
 RENAMED = {'mosfet_heartbeat_hz': 'mosfet_heartbeat'}
+WIRING = ('channel_map', 'reversed')    # the only keys a vessel profile's thrusters: may set
 log = logging.getLogger(__name__)
 
 
@@ -146,16 +149,25 @@ def load_defaults():
 
 
 def load_config(path=None):
-    """Shipped defaults overlaid with the user's hardware YAML, if present.
+    """Defaults < the vessel profile's ``thrusters:`` < the operator YAML (README "Configuration").
 
     The YAML path is ``path``, else $MHSEALS_HARDWARE_CONFIG, else
-    ~/.config/mhseals/hardware.yaml. Unknown keys are rejected so typos fail
-    loudly instead of being ignored.
+    ~/.config/mhseals/hardware.yaml. Unknown keys in either layer are rejected so
+    typos fail loudly instead of being ignored.
     """
     selected = config_path(path)
     if not selected.exists() and (path or os.environ.get('MHSEALS_HARDWARE_CONFIG')):
         raise FileNotFoundError(selected)
-    return _merge_overrides(_read_overrides(selected))
+    return _layered(_read_overrides(selected))
+
+
+def _layered(overrides):
+    """The operator overrides merged over the vessel profile's thrusters: wiring and the defaults."""
+    wiring = vessel.section('thrusters')
+    extra = sorted(set(wiring) - set(WIRING))
+    if extra:
+        raise ValueError(f'vessel profile thrusters: takes {", ".join(WIRING)}, not {extra}')
+    return _merge_overrides({**copy.deepcopy(wiring), **overrides})
 
 
 def config_sha(config):
@@ -366,7 +378,7 @@ def _update_locked(changes, target):
     overrides.update(changes)
     if _follows(overrides.get('decoupling_negative'), _merge_overrides(overrides)['decoupling']):
         overrides.pop('decoupling_negative', None)
-    _merge_overrides(overrides)
+    _layered(overrides)
     return _write_config(overrides, target)
 
 
