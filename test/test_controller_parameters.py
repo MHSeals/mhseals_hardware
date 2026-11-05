@@ -86,7 +86,7 @@ def test_commit_preserves_observer_and_reprojects_integral():
     assert n.sent[-1][0] > .2  # actual new PI law consumed
 
 
-@pytest.mark.parametrize('name', validation.TOPIC_KEYS + ('config_file',))
+@pytest.mark.parametrize('name', validation.TOPIC_KEYS + ('config_file', 'command_timeout'))
 def test_an_arm_parameter_is_refused(name):
     n = node()
     old = n._law
@@ -193,8 +193,8 @@ def test_constructor_consumes_pi_bounds_feedback_and_both_deadlines(tmp_path):
     path = tmp_path / 'hardware.yaml'
     selected = config()
     selected['controller'].update(kp=[2., 0., 0.], ki=[4., 0., 0.],
-        integral_limit=[.01]*3, drift_time_constant=0., odom_timeout=.11,
-        command_timeout=.05)
+        integral_limit=[.01]*3, drift_time_constant=0., odom_timeout=.11)
+    selected['command_timeout'] = .05
     save_config(selected, path)
     resources = []
     cls, clock = constructor(dict(config_file=str(path)), resources)

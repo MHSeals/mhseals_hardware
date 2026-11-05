@@ -7,7 +7,8 @@ drift estimate on ``~/drift`` (odom frame, m/s). It drives only while the mux in
 (the contract in command_mux); any other input, or an unknown state, resets the law and sends
 neutral effort, so a hold, rc or manual leaves no stale integral behind. The node
 reads its arm snapshot (``config_file``, ``-p`` overrides win) once and never watches the
-YAML; only the gains change live, through SetParameters. Callbacks run on one
+YAML; only the gains change live, through SetParameters (``command_timeout``, shared with
+the mux and the driver, applies at the next arm, so the three never diverge). Callbacks run on one
 single-threaded executor, so a parameter batch never interleaves with a command.
 """
 from __future__ import annotations
@@ -25,8 +26,8 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from std_msgs.msg import String
 
 from mhseals_hardware.control_validation import (
-    GAIN_KEYS, SCALAR_GAINS, TOPIC_KEYS, VECTOR_GAINS, controller_section, validate_controller,
-    validate_drift_limit,
+    GAIN_KEYS, SCALAR_GAINS, TOPIC_KEYS, VECTOR_GAINS, controller_section,
+    validate_controller, validate_drift_limit,
 )
 from mhseals_hardware.command_arbitration import mux_input
 from mhseals_hardware.configuration import declared, load_config
@@ -52,6 +53,7 @@ class VelocityController(Node):
         value = lambda name: self.get_parameter(name).value  # noqa: E731
         config = load_config(value('config_file') or None)
         controller_section(declared(self, config['controller']))
+        declared(self, config, ['command_timeout'])  # the one watchdog, shared with mux and driver
         self._law = VelocityLaw(Plant(config), value('kp'), value('ki'), value('integral_limit'),
                                 value('drift_time_constant'), value('odom_timeout'),
                                 value('drift_command_limit'), value('drift_limit'),
@@ -76,9 +78,9 @@ class VelocityController(Node):
     def _validate_gains(self, parameters):
         """Pure preflight; a later validator can still refuse the whole batch."""
         values = {name: self.get_parameter(name).value
-                  for name in GAIN_KEYS + ('command_timeout', 'feedback')}
+                  for name in GAIN_KEYS + ('feedback',)}
         for parameter in parameters:
-            if parameter.name in TOPIC_KEYS + ('config_file',):
+            if parameter.name in TOPIC_KEYS + ('config_file', 'command_timeout'):
                 return SetParametersResult(successful=False,
                                            reason='applies at the next arm: ' + parameter.name)
             if parameter.name in values:
@@ -132,11 +134,14 @@ class VelocityController(Node):
         self._last_command = now
 
     def _mux_state(self, message):
-        """Drive only while the mux input is auto; anything else, or unknown, resets."""
+        """Drive only while the mux input is auto; anything else, or unknown, resets.
+
+        Nothing is published here: the mux forwards the auto lane only while its input is auto,
+        and a zero on the transition would refresh a stale lane, so the mux would never idle.
+        """
         held = mux_input(message.data) != 'auto'
         if held and not self._held:
             self._law.reset()
-            self._pub.publish(Twist())
         self._held = held
 
     def _publish_drift(self):
