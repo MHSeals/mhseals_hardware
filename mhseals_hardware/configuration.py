@@ -66,6 +66,9 @@ def validate_config(config):
     mux = config.get('command_mux', {})
     if not isinstance(mux, dict):
         raise ValueError('command_mux must be a mapping')
+    state_file = mux.get('state_file')
+    if state_file is not None and (not isinstance(state_file, str) or not state_file):
+        raise ValueError('command_mux.state_file must be null or a nonempty path string')
     try:
         Arbitration.from_config(mux_section(config))
     except TypeError as error:
@@ -437,7 +440,7 @@ def configure_args(parser, args=None):
     """
     parser.add_argument('--config', help='hardware YAML (or MHSEALS_HARDWARE_CONFIG)')
     parser.add_argument('--save-config', action='store_true',
-                        help='persist pin/mixer overrides before opening hardware')
+                        help='persist the non-board overrides given before opening hardware')
     preliminary, _ = parser.parse_known_args(args)
     config = load_config(preliminary.config)
     parser.set_defaults(**config)
@@ -450,7 +453,7 @@ def configure_args(parser, args=None):
                 changes[key] = plain(value)
             config[key] = value
     validate_config(config)
-    if parsed.save_config:
+    if parsed.save_config and changes:   # board addresses refuse; nothing given writes nothing
         update_config(changes, parsed.config)  # only the flags given, not every default
     parsed.hardware_config = config
     return parsed
