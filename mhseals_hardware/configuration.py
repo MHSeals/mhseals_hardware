@@ -168,6 +168,16 @@ def load_config(path=None):
     return _layered(_read_overrides(selected))
 
 
+def channel_map_source(path=None):
+    """The layer that supplied channel_map: the operator file (or arm snapshot), the vessel, or defaults."""
+    selected = config_path(path)
+    if 'channel_map' in _read_overrides(selected):
+        return str(selected)
+    if 'channel_map' in vessel.section('thrusters'):
+        return f'vessel {vessel.directory()}'
+    return 'defaults'
+
+
 def _layered(overrides):
     """The operator overrides merged over the vessel profile's thrusters: wiring and the defaults."""
     wiring = vessel.section('thrusters')
@@ -417,11 +427,15 @@ def configure_args(parser, args=None):
     config = load_config(preliminary.config)
     parser.set_defaults(**config)
     parsed = parser.parse_args(args)
+    changes = {}
     for key in config:
         if hasattr(parsed, key):
-            config[key] = getattr(parsed, key)
+            value = getattr(parsed, key)
+            if _plain(value) != _plain(config[key]):
+                changes[key] = _plain(value)
+            config[key] = value
     validate_config(config)
     if parsed.save_config:
-        save_config(config, parsed.config)
+        update_config(changes, parsed.config)  # only the flags given, not every default
     parsed.hardware_config = config
     return parsed
