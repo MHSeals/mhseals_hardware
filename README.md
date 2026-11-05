@@ -43,6 +43,10 @@ The table is `odroid_pwm.J2_PINS`, which the TUI also reads. The addresses live
 only in `config/default.yaml`: `pwm_chips` (one stable platform glob per output,
 in output order; `pwmchipN` numbers are allocated at boot) and `pwm_channels`.
 `mosfet_chip` is a bank label resolved to `/dev/gpiochipN` at runtime.
+These five (`configuration.BOARD`, with `mosfet_line` and `mosfet_active_high`)
+are what `host/mhseals-thruster-access` prepares at boot, so an operator file or
+`--save-config` that changes one refuses: a new board is a `default.yaml` change
+plus `scripts/install_odroid_access.sh`. To move a thruster, edit `channel_map`.
 
 - Every entry point claims the MOSFET line first (inactive, so a second driver
   fails before it writes any PWM file), configures neutral PWM, then enables
@@ -169,8 +173,9 @@ RL  +1  +1  -1
   for an axis commanded below zero.
 - The result is proportionally desaturated, then converted to 1100-1900 us.
 - `reversed` flips a thruster wired or mounted backwards.
-- Other parameters: `output_backend`, `pwm_topic`, `pwm_chips`, `pwm_channels`,
-  `mosfet_chip`, `mosfet_line`, `mosfet_active_high`.
+- Other parameters: `output_backend`, `pwm_topic`. The board addresses
+  (`pwm_chips`, `pwm_channels`, `mosfet_*`) come only from `config/default.yaml`;
+  a `-p` that changes one refuses at start.
 
 `~/test_pulses` (`std_msgs/msg/UInt16MultiArray`, 1100-1900 us per physical
 output) takes raw bench pulses under the same watchdog. They are accepted only
@@ -294,7 +299,8 @@ python3 -m pytest -q                 # the full suite (CI reports it, never bloc
 ```
 
 The smoke tier covers config loading and the schema, the mixer, the driver's
-parameter guard, the live parameter callbacks, the mux arbitration and the e-stop; tests that start nodes skip without rclpy.
+parameter guard, the live parameter callbacks, the mux arbitration and the e-stop, the vessel layer and
+the host access parse; tests that start nodes skip without rclpy.
 
 The package contains only pin-level and thruster code: PWM outputs, the ROS
 bridge, mixer, velocity controller, command mux, the test and identification
