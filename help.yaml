@@ -54,7 +54,7 @@ commands:
 
   - name: wiring
     run: ros2 run mhseals_hardware thruster_identify
-    summary: Pulse each output in turn to map PWM outputs to thrusters; saves channel_map.
+    summary: Pulse each output in turn to map PWM outputs to thrusters; saves channel_map and reversed.
     notes: Stop the stack first (it opens the outputs itself). Boat tied up, propellers clear and submerged; you answer what moved.
     params:
       - {name: --manual, type: bool, description: Enter the mapping by hand instead of pulsing outputs.}
@@ -73,8 +73,11 @@ commands:
     run: ros2 run mhseals_hardware mosfet_test
     summary: Bounded MOSFET enable check; writes no PWM.
     params:
-      - {name: --seconds, type: float, default: 5, description: How long to hold the enable.}
+      - {name: --seconds, type: float, default: 5, description: 'How long to hold the enable (max 900 s).'}
+      - {name: --yes, type: bool, description: Skip the ENABLE prompt (remote or scripted runs).}
       - {name: --config, type: path, description: Hardware YAML.}
+    examples:
+      - astro mosfet_test --seconds 600 --yes
 
   - name: thruster_pwm_node
     run: ros2 run mhseals_hardware thruster_pwm_node
