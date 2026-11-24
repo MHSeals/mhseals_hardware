@@ -3,97 +3,121 @@ package: mhseals_hardware
 summary: Thruster stack (driver, command mux, velocity controller), mixer tools and bench tests.
 commands:
   - name: drive
+    level: core
+    host: boat_computer
     run: ros2 launch mhseals_hardware drive.launch.py
     summary: Start the thruster stack - thruster_pwm_node and command_mux, plus the velocity controller with controller:=true.
     notes: The only way the stack starts. Effort on topics.effort drives through the mux; RC and the keys take over. Ctrl-C stops it at neutral.
     params:
-      - {name: output_backend, choices: [odroid, topic], description: 'Where pulses go; empty keeps the config value (odroid pins, or topic for the sim).'}
-      - {name: use_sim_time, type: bool, default: false, description: Use the simulator clock.}
+      - {name: output_backend, choices: [odroid, topic], default: auto, description: 'Where pulses go; auto keeps the config value (odroid pins, or topic for the sim).'}
+      - {name: use_sim_time, type: bool, default: false, description: 'Use the simulator''s /clock instead of wall time (sim only).'}
       - {name: controller, type: bool, default: false, description: Also start calibrated_velocity_controller (topics.auto -> topics.effort; needs characterization).}
-      - {name: config_file, type: path, description: 'Hardware YAML (default $MHSEALS_HARDWARE_CONFIG or ~/.config/mhseals/hardware.yaml).'}
+      - {name: config_file, type: path, default: auto, description: 'The hardware YAML to drive with, e.g. ~/.config/mhseals/hardware.yaml; auto is $MHSEALS_HARDWARE_CONFIG or that file.'}
     examples:
       - ros2 launch mhseals_hardware drive.launch.py
       - ros2 launch mhseals_hardware drive.launch.py output_backend:=topic use_sim_time:=true
 
   - name: estop
+    level: core
+    host: boat_computer
     run: ros2 service call /thruster_pwm_node/estop std_srvs/srv/Trigger
-    summary: Stop the thrusters now; restart drive.launch to clear.
+    summary: Stop the thrusters now (ESC power cut, latched); astro estop clear clears it.
     notes: Cuts ESC power through the MOSFET and latches (cause operator). The RC stop channel does the same.
 
+  - name: estop clear
+    level: core
+    host: boat_computer
+    run: ros2 service call /thruster_pwm_node/clear std_srvs/srv/Trigger
+    summary: Clear a latched e-stop; the ESCs power up again at neutral.
+    notes: Refused while the RC stop switch is still down (flip it up first). Also clears a heartbeat stall.
+
   - name: mix
+    level: core
+    host: boat_computer
     run: ros2 run mhseals_hardware mix
     summary: Print every mixer stage (C/C-, M rows, thrust sum, e|e|, desaturation, reversed, PWM, channel) for one effort command.
     params:
-      - {name: surge, type: float, required: false, description: 'Surge effort, -1 to 1.'}
-      - {name: sway, type: float, required: false, description: 'Sway effort, -1 to 1.'}
-      - {name: yaw, type: float, required: false, description: 'Yaw effort, -1 to 1.'}
-      - {name: --live, type: bool, description: 'Follow topics.applied instead (give no command).'}
-      - {name: --config, type: path, description: Hardware YAML.}
+      - {name: surge, type: float, required: false, description: 'Forward effort from -1 (full reverse) to 1 (full ahead), e.g. 0.5.'}
+      - {name: sway, type: float, required: false, description: 'Sideways effort from -1 (full left) to 1 (full right), e.g. 0.'}
+      - {name: yaw, type: float, required: false, description: 'Turning effort from -1 to 1 (positive turns left), e.g. 0.2.'}
+      - {name: --live, type: bool, description: 'Follow topics.applied from the running drive stack instead (give no command).'}
+      - {name: --config, type: path, default: auto, description: 'The hardware YAML to mix with, e.g. ~/.config/mhseals/hardware.yaml; auto is the active one.'}
     examples:
       - ros2 run mhseals_hardware mix 0.5 0 0
       - ros2 run mhseals_hardware mix --live
 
+  - name: keyboard
+    level: core
+    host: boat_computer
+    needs: [drive]
+    run: ros2 run mhseals_hardware keyboard
+    summary: Deadman keyboard driving on the manual lane (topics.manual); WASD/arrows, Space neutral, X exit.
+    notes: astro starts the drive stack first when it is down. Secure the boat and clear the propellers.
+    params:
+      - {name: --speed, type: float, choices: [0.1, 0.2, 0.3, 0.5, 0.75, 1.0], description: 'Starting thrust fraction from 0 to 1 (keys change it), e.g. 0.3.'}
+      - {name: --dry-run, type: bool, description: 'Test the terminal keys only, without publishing any command.'}
+      - {name: --config, type: path, default: auto, description: 'The hardware YAML to read limits from, e.g. ~/.config/mhseals/hardware.yaml; auto is the active one.'}
+    examples:
+      - ros2 run mhseals_hardware keyboard --speed 0.3
+
+  - name: thrusters
+    level: core
+    host: boat_computer
+    conflicts: [{drive: 'it holds the thruster pins; thrusters needs them'}]
+    run: ros2 run mhseals_hardware thrusters
+    summary: The thrusters screen - drive each output with a strength bar, set wiring and pins, save to the vessel profile.
+    notes: 'Keys in labelled groups (Drive, Wiring, Power) at the bottom; the selected row''s fields show above them, and p lists every J2 PWM pin with its overlay state. A pulse opens the outputs (MOSFET on, ESCs held neutral 3 s). k frees pins another program holds. s shows the profile diff, then y saves. Secure the boat and clear the propellers.'
+    examples:
+      - astro thrusters
+
+  - name: thrusters wiring
+    level: core
+    host: boat_computer
+    conflicts: [{drive: 'it holds the thruster pins; thrusters wiring needs them'}]
+    run: ros2 run mhseals_hardware thrusters wiring
+    summary: Pulse each output in turn and answer what moved; saves channel_map and reversed to hardware.yaml.
+    notes: astro stops the drive stack first (it holds the pins). Boat tied up, propellers clear and submerged.
+    params:
+      - {name: --manual, type: bool, description: Enter the mapping by hand instead of pulsing outputs.}
+      - {name: --output-backend, choices: [odroid, topic], default: auto, description: 'ODROID pins or the simulator topic; auto takes it from the config.'}
+      - {name: --config, type: path, default: auto, description: 'The hardware YAML the channel_map is saved to, e.g. ~/.config/mhseals/hardware.yaml; auto is the active one.'}
+
+  - name: thrusters mosfet
+    level: core
+    host: boat_computer
+    conflicts: [{drive: 'it holds the thruster pins; thrusters mosfet needs them'}]
+    run: ros2 run mhseals_hardware thrusters mosfet
+    summary: Hold the MOSFET enable (ESC power) on; writes no PWM. Ctrl-C, SIGTERM or thrusters free releases it.
+    params:
+      - {name: --seconds, type: float, description: 'Release ESC power after this many seconds, e.g. 5; none holds it until stopped.'}
+      - {name: --config, type: path, default: auto, description: 'The hardware YAML naming the MOSFET pin, e.g. ~/.config/mhseals/hardware.yaml; auto is the active one.'}
+    examples:
+      - astro thrusters mosfet --seconds 5
+
+  - name: thrusters free
+    level: core
+    host: boat_computer
+    run: ros2 run mhseals_hardware thrusters free
+    summary: Stop every program holding the thruster pins or MOSFET, set neutral, release them; one row per output.
+    notes: Exit 0 when every row is free.
+    params:
+      - {name: --check, type: bool, description: 'Only report which program holds each pin, and stop nothing.'}
+    examples:
+      - astro thrusters free --check
+
   - name: config_check
+    level: setup
+    host: boat_computer
     run: ros2 run mhseals_hardware config_check
     summary: Check a hardware YAML through the driver's loader; exit 0 (ok) or 1 with the reason.
     params:
-      - {name: file, type: path, description: The hardware YAML to check.}
+      - {name: file, type: path, required: false, default: auto, description: 'The hardware YAML to check; auto is the active one ($MHSEALS_HARDWARE_CONFIG or ~/.config/mhseals/hardware.yaml).'}
     examples:
       - ros2 run mhseals_hardware config_check ~/.config/mhseals/hardware.yaml
 
-  - name: keyboard_control
-    run: ros2 run mhseals_hardware keyboard_control
-    summary: Deadman keyboard driving on the manual lane (topics.manual); WASD/arrows, Space neutral, X exit.
-    notes: Needs the stack (drive). Secure the boat and clear the propellers.
-    params:
-      - {name: --speed, type: float, description: 'Initial thrust fraction, 0 to 1.'}
-      - {name: --dry-run, type: bool, description: Test terminal keys without publishing.}
-      - {name: --config, type: path, description: Hardware YAML.}
-    examples:
-      - ros2 run mhseals_hardware keyboard_control --speed 0.3
-
-  - name: wiring
-    run: ros2 run mhseals_hardware thruster_identify
-    summary: Pulse each output in turn to map PWM outputs to thrusters; saves channel_map and reversed.
-    notes: Stop the stack first (it opens the outputs itself). Boat tied up, propellers clear and submerged; you answer what moved.
-    params:
-      - {name: --manual, type: bool, description: Enter the mapping by hand instead of pulsing outputs.}
-      - {name: --output-backend, choices: [odroid, topic], description: ODROID pins or the simulator topic (default from the config).}
-      - {name: --config, type: path, description: Hardware YAML the channel_map is saved to.}
-
-  - name: thruster_test
-    run: ros2 run mhseals_hardware thruster_test
-    summary: Interactive four-thruster PWM test straight on the physical outputs.
-    notes: Stop the stack first. Secure the boat and clear the propellers.
-    params:
-      - {name: --pulse-step, type: int, default: 10, description: Pulse change per key press (microseconds).}
-      - {name: --config, type: path, description: Hardware YAML.}
-
-  - name: mosfet_test
-    run: ros2 run mhseals_hardware mosfet_test
-    summary: Bounded MOSFET enable check; writes no PWM.
-    params:
-      - {name: --seconds, type: float, default: 5, description: 'How long to hold the enable (max 900 s).'}
-      - {name: --yes, type: bool, description: Skip the ENABLE prompt (remote or scripted runs).}
-      - {name: --config, type: path, description: Hardware YAML.}
-    examples:
-      - astro mosfet_test --seconds 600 --yes
-
-  - name: thruster_pwm_node
-    run: ros2 run mhseals_hardware thruster_pwm_node
-    summary: The driver node (drive starts it) - mixes topics.applied into pulses, publishes them on pwm_topic.
-    ros: ros2 param set /thruster_pwm_node decoupling "[...9 values]"
-
-  - name: command_mux
-    run: ros2 run mhseals_hardware command_mux
-    summary: The mux node (drive starts it) - duplicate > rc > stop > manual > auto onto topics.applied; a stale lane falls through.
-
-  - name: calibrated_velocity_controller
-    run: ros2 run mhseals_hardware calibrated_velocity_controller
-    summary: The velocity loop node (drive controller:=true) - Nav2 body velocity to effort.
-    ros: ros2 param set /calibrated_velocity_controller kp "[0.8, 0.8, 0.6]"
-
   - name: odroid_access
+    level: setup
+    host: boat_computer
     run: ~/astro_dock/src/mhseals_hardware/scripts/install_odroid_access.sh
     summary: Install the ODROID host service that exports the PWM channels and grants access to them and the MOSFET bank.
     notes: Once per ODROID, on the host (sudo); then recreate the container.
