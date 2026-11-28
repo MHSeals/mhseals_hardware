@@ -37,7 +37,7 @@ from std_msgs.msg import Float32MultiArray, String, UInt16MultiArray
 from std_srvs.srv import Trigger
 
 from mhseals_hardware.configuration import (
-    board_unchanged, config_sha, declared, load_layers, plain, validate_config,
+    BrokenState, board_unchanged, config_sha, declared, load_layers, plain, validate_config,
 )
 from mhseals_hardware.estop import RemoteEstop
 from mhseals_hardware.outputs import OUTPUT_KEYS, make_outputs
@@ -332,7 +332,10 @@ def stop_on_sigterm(_signum, _frame):
 
 def main(args=None):
     signal.signal(signal.SIGTERM, stop_on_sigterm)
-    run_node(ThrusterPWMNode, args)
+    try:
+        run_node(ThrusterPWMNode, args)
+    except BrokenState as error:  # never the defaults' calibration in its place: one line, not a traceback
+        raise SystemExit(f'thruster_pwm_node refused to start: {error}')
 
 
 if __name__ == '__main__':

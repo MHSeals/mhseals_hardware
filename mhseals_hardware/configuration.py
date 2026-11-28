@@ -258,11 +258,62 @@ def load_strict_yaml(path):
     return data
 
 
+# astro's mark in a backup of a state file that did not exist before an apply (tools/astro engine/apply.py).
+ABSENT_MARK = '# astro: the state file did not exist before this apply\n'
+
+
+def good_backups(path):
+    """The state file's backups (``<name>.bak-*``, as astro apply writes them) that hold a mapping, newest first."""
+    path = Path(path)
+    found = sorted(path.parent.glob(path.name + '.bak-*'), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    out = []
+    for backup in reversed(found):
+        try:
+            text = backup.read_text()
+            data = yaml.safe_load(text) if text != ABSENT_MARK else None
+        except (OSError, yaml.YAMLError, UnicodeDecodeError):
+            continue
+        if isinstance(data, dict):
+            out.append(backup)
+    return out
+
+
+class BrokenState(ValueError):
+    """The operator state file exists but holds no mapping; nodes refuse to start on it (one line)."""
+
+
+def broken_state(path, why):
+    """The refusal for a state file that exists but holds no mapping (cut off by a power loss, say): it is
+    never read as no overrides, which would silently put the defaults' calibration (C, wiring) in force."""
+    good = good_backups(path)
+    fix = (f'newest good backup {good[0].name}: cp -p {good[0]} {path}' if good
+           else 'no good backup next to it: restore it from the profile repo or a bundle')
+    return BrokenState(f'{path} is {why} (cut off by a power loss?); not read as no overrides; {fix}')
+
+
 def _read_overrides(path):
-    """The operator file's overrides; every refusal is a ValueError naming the file."""
+    """The operator file's overrides; every refusal is a ValueError naming the file.
+
+    A missing file is no overrides (a first boot). One that exists must hold a mapping: empty, comment-only,
+    unparseable or not a mapping is refused, naming the newest good backup (astro's rule for its state).
+    """
     if not path.exists():
         return {}
-    overrides = load_strict_yaml(path)
+    try:
+        text = path.read_text()
+        empty = yaml.safe_load(text) is None
+    except (OSError, UnicodeDecodeError) as error:
+        raise broken_state(path, f'unreadable ({error})') from error
+    except yaml.YAMLError as error:
+        raise broken_state(path, f'unparseable ({str(error).splitlines()[0]})') from error
+    if empty:
+        raise broken_state(path, 'empty' if not text.strip() else 'empty (comments only)')
+    try:
+        overrides = load_strict_yaml(path)
+    except ValueError as error:
+        if 'must be a mapping' in str(error):
+            raise broken_state(path, 'not a mapping') from error
+        raise
     for old, new in RENAMED.items():
         if old not in overrides:
             continue

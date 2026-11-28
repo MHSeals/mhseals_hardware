@@ -9,7 +9,7 @@ from mhseals_hardware.configuration import load_config, load_layers, update_conf
 
 def empty(tmp_path):
     """An operator file with no overrides."""
-    (tmp_path / 'empty.yaml').write_text('')
+    (tmp_path / 'empty.yaml').write_text('{}\n')   # no operator overrides (an empty file is refused)
     return tmp_path / 'empty.yaml'
 
 

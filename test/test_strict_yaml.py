@@ -34,13 +34,13 @@ def test_duplicate_error_is_located(tmp_path):
         load_config(path)
 
 
-def test_valid_file_still_loads_and_empty_is_no_overrides(tmp_path):
+def test_valid_file_still_loads_and_an_empty_mapping_is_no_overrides(tmp_path):
     path = tmp_path / 'hardware.yaml'
     path.write_text('command_timeout: 1\ncontroller:\n  kp: [1, 1, 1]\n')
     config = load_config(path)
     assert config['command_timeout'] == 1.0 and type(config['command_timeout']) is float
     assert config['controller']['kp'] == [1, 1, 1]
-    path.write_text('# nothing\n')
+    path.write_text('{}\n')
     assert load_config(path) == load_defaults_merged()
 
 

@@ -124,13 +124,18 @@ tests:
      upstream: [characterization.speed_curves, controller.kp, controller.ki]}
 
   # No motion: Nav2's limits from the applied L4/L5, each the smaller of what the boat showed and what
-  # its lag allows (tau = t95 / 3; stop within stop_distance_m, ramps of ramp_lags lags, a turn
-  # overshooting at most half yaw_tolerance).
+  # its lag allows (tau = t95 / 3; stop within stop_distance_m with ramps of ramp_lags lags, a turn
+  # overshooting at most half yaw_tolerance). Velocity, once a steps-<axis> run held a step settled both ways:
+  # velocity_margin of the largest such step, within the open-loop velocity (the lag caps use open-loop t95).
+  # Acceleration: accel_margin of what the boat can do, the smallest of the open-loop acceleration, the
+  # deceleration (when measured) and the slope of the largest closed-loop steps any steps-<axis> run recorded.
   nav2:
     {type: nav2, layer: L7 nav2,
      from: {velocity: characterization.motion_limits.velocity, acceleration: characterization.motion_limits.acceleration,
-            t95: characterization.t95},
-     rules: {delay_s: 0.15, stop_distance_m: 1.0, ramp_lags: 3.0, yaw_tolerance: 0.25},
+            deceleration: characterization.motion_limits.deceleration, t95: characterization.t95,
+            steps: {surge: steps-surge, sway: steps-sway, yaw: steps-yaw}},
+     rules: {delay_s: 0.15, stop_distance_m: 1.0, ramp_lags: 3.0, yaw_tolerance: 0.25, accel_margin: 0.5,
+            velocity_margin: 0.5},
      upstream: [characterization.speed_curves, characterization.t95, characterization.motion_limits],
      apply: {key: characterization.nav2_limits, restart: 'astro down nav; astro up nav (a vessel whose nav runs elsewhere, such as the sim: restart that)'}}
 

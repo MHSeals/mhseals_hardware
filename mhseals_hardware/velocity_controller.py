@@ -30,7 +30,7 @@ from mhseals_hardware.control_validation import (
     validate_controller, validate_drift_limit,
 )
 from mhseals_hardware.command_arbitration import mux_input
-from mhseals_hardware.configuration import declared, load_config, moved_parameters, plain
+from mhseals_hardware.configuration import BrokenState, declared, load_config, moved_parameters, plain
 from mhseals_hardware.ros_util import run_node, twist_from, twist_values
 from mhseals_hardware.velocity_law import Plant, VelocityLaw
 
@@ -163,6 +163,8 @@ class VelocityController(Node):
 def main(args=None):
     try:
         run_node(VelocityController, args)
+    except BrokenState as error:  # the state file cut off: restore it, the speed tests are not missing
+        raise SystemExit(f'calibrated_velocity_controller refused to start: {error}')
     except ValueError as error:  # no or bad characterization: one line, not a traceback
         raise SystemExit(f'calibrated_velocity_controller refused to start: {error} '
                          '(apply the speed tests first, or launch without controller:=true)')

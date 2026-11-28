@@ -33,7 +33,7 @@ from rclpy.qos import (QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy,
 from std_msgs.msg import String
 
 from mhseals_hardware.command_arbitration import Arbitration, INIT_KEYS, MUX_SCHEMA, mux_section
-from mhseals_hardware.configuration import declared, load_config, plain
+from mhseals_hardware.configuration import BrokenState, declared, load_config, plain
 from mhseals_hardware.ros_util import run_node, twist_from, twist_values
 
 STATE_QOS = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
@@ -175,7 +175,10 @@ class CommandMux(Node):
 
 
 def main(args=None):
-    run_node(CommandMux, args)
+    try:
+        run_node(CommandMux, args)
+    except BrokenState as error:  # never the defaults' calibration in its place: one line, not a traceback
+        raise SystemExit(f'command_mux refused to start: {error}')
 
 
 if __name__ == '__main__':

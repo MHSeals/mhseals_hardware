@@ -161,9 +161,12 @@ sits `command_mux`: duplicate > RC > chosen stop > keyboard > auto (ramped in fr
 
 ### L7 Nav2
 
-- **Equation:** MPPI's velocity and acceleration caps, each the smaller of what the boat showed (L5) and
-  what its lag allows (stop within 1 m, ramps of 3 lags, a turn overshooting at most half the yaw
-  tolerance).
+- **Equation:** MPPI's velocity cap is the smaller of what the boat showed (L5) and what its lag allows
+  (stop within 1 m, ramps of 3 lags, a turn overshooting at most half the yaw tolerance); once a
+  `steps-<axis>` run held a step settled both ways, `velocity_margin` (0.5) of that step, within the same
+  lag caps on the step's closed-loop lag. Its
+  acceleration cap is `accel_margin` (0.5) of what the boat can do: the smallest of the L5 acceleration,
+  the deceleration when measured, and the slope of the largest `steps-<axis>` steps (L6).
 - **Key:** `characterization.nav2_limits: {velocity: [vx, vy, wz], acceleration: [ax, ay, az]}`.
   mhseals_nav reads it at launch through this package's loader.
 - **Test:** `nav2` needs no motion. Apply it and restart navigation. Critic weights are tuned after, with

@@ -5,7 +5,8 @@ import pytest
 import yaml
 
 from mhseals_hardware.configuration import (
-    config_path, configure_args, load_config, load_defaults, save_config, update_config,
+    BrokenState, config_path, configure_args, load_config, load_defaults, load_layers, save_config,
+    update_config,
     validate_config,
 )
 from mhseals_hardware.keyboard import decode_key
@@ -28,14 +29,42 @@ def test_explicit_missing_config_fails(tmp_path):
         load_config(tmp_path / 'missing.yaml')
 
 
-@pytest.mark.parametrize('text', ['', '\n', '# only a comment\n'])
-def test_empty_or_comment_only_file_means_no_overrides(text, tmp_path):
+@pytest.mark.parametrize('text, why', [('', 'is empty'), ('\n', 'is empty'),
+                                       ('# only a comment\n', 'comments only'),
+                                       ('decoupling: [1, 0\n', 'unparseable'), ('- 1\n- 2\n', 'not a mapping')])
+def test_a_cut_off_state_file_is_refused_naming_the_newest_good_backup(text, why, tmp_path):
+    # 11-28 17:13: a power cut left hardware.yaml at 0 bytes; the driver read it as no overrides and ran
+    # on the defaults' C and wiring. Now every reader refuses it and names the backup that puts it back.
     path = tmp_path / 'hardware.yaml'
+    old = tmp_path / 'hardware.yaml.bak-20261128-171000'
+    old.write_text('decoupling: [1, 0, 0, 0, 1, 0, 0.008, 0, 1]\n')
+    newest = tmp_path / 'hardware.yaml.bak-20261128-171200'
+    newest.write_text('')                                   # the 17:12 backup was cut off too: skipped
+    os.utime(newest, (old.stat().st_mtime + 60,) * 2)
     path.write_text(text)
-    reference = tmp_path / 'reference.yaml'
-    reference.write_text('{}\n')
-    assert load_config(path) == load_config(reference)
-    update_config({}, path)
+    for read in (load_config, lambda p: load_layers(p), lambda p: update_config({'manual_amplitude': 0.5}, p)):
+        with pytest.raises(BrokenState, match=why) as refused:
+            read(path)
+        assert str(path) in str(refused.value) and f'cp -p {old} {path}' in str(refused.value)
+    assert path.read_text() == text                         # nothing written over it
+
+
+def test_a_cut_off_state_file_without_a_good_backup_says_so(tmp_path):
+    path = tmp_path / 'hardware.yaml'
+    path.write_text('')
+    with pytest.raises(BrokenState, match='no good backup next to it'):
+        load_config(path)
+
+
+def test_a_missing_state_file_is_still_a_first_boot(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('MHSEALS_HARDWARE_CONFIG', raising=False)
+    assert load_config() == load_config(_written(tmp_path / 'reference.yaml', '{}\n'))
+
+
+def _written(path, text):
+    path.write_text(text)
+    return path
 
 
 def test_unknown_keys_fail(tmp_path):
@@ -212,7 +241,7 @@ def test_command_mux_section_is_validated(tmp_path):
 
 def test_hardware_epoch_defaults_to_zero_and_can_be_bumped(tmp_path):
     path = tmp_path / 'hardware.yaml'
-    path.write_text('')
+    path.write_text('{}\n')
     assert load_config(str(path))['hardware_epoch'] == 0
     update_config({'hardware_epoch': 3}, str(path))
     assert load_config(str(path))['hardware_epoch'] == 3
