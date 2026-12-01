@@ -170,7 +170,7 @@ sits `command_mux`: duplicate > RC > chosen stop > keyboard > auto (ramped in fr
 - **Key:** `characterization.nav2_limits: {velocity: [vx, vy, wz], acceleration: [ax, ay, az]}`.
   mhseals_nav reads it at launch through this package's loader.
 - **Test:** `nav2` needs no motion. Apply it and restart navigation. Critic weights are tuned after, with
-  `astro trial` ([mhseals_nav: Tuning Nav2](https://github.com/MHSeals/mhseals_nav#tuning-nav2)).
+  `astro trial` ([mhseals_nav](https://github.com/MHSeals/mhseals_nav#usage)).
 
 ## Where the values live
 
