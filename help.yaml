@@ -9,7 +9,7 @@ commands:
     host: boat_computer
     run: ros2 launch mhseals_hardware drive.launch.py
     summary: Start the program that turns drive commands into thruster power, so the boat can be driven by the remote, the keyboard or autonomy.
-    notes: astro up starts it for you, so you rarely run this by hand. The remote always takes over, and Ctrl-C stops the thrusters at neutral.
+    notes: astro up drive starts it for you (mhseals_nav's drive layer, after localization), so you rarely run this by hand. The remote always takes over, and Ctrl-C stops the thrusters at neutral.
     details: >-
       Launches thruster_pwm_node and command_mux, plus calibrated_velocity_controller with controller:=true.
       Effort on topics.effort drives through the mux; RC and the keyboard lane take over.

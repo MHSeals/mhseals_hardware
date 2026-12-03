@@ -9,14 +9,14 @@ thrust, layer by layer: [docs/CONTROL.md](docs/CONTROL.md).
 ### Usage
 
 ```bash
-astro up drive                      # driver + mux on the boat computer (drive.launch.py)
+astro up drive                      # driver + mux on the boat computer, after localization
 astro up drive --with controller    # ... plus the velocity controller (needs a characterization)
 astro mix 0.5 0 0                   # what surge 0.5 becomes, stage by stage
 astro thrusters                     # drive each thruster, set reversed
 astro estop                         # cut ESC power now; astro estop clear powers it again
 ```
 
-`drive.launch.py` is the only way the stack starts. It runs `thruster_pwm_node` (mixer and PWM), `command_mux`
+`drive.launch.py` is the only way the stack starts (mhseals_nav's `drive` layer). It runs `thruster_pwm_node` (mixer and PWM), `command_mux`
 (rc > stop > manual > auto) and, with `controller:=true`, `calibrated_velocity_controller`. Losing an input sends
 neutral after 0.5 s and nothing stays locked. Only the RC stop switch and `astro estop` latch, and
 `astro estop clear` releases them. Secure the boat and clear the propellers before driving thrusters.

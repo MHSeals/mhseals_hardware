@@ -137,7 +137,7 @@ tests:
      rules: {delay_s: 0.15, stop_distance_m: 1.0, ramp_lags: 3.0, yaw_tolerance: 0.25, accel_margin: 0.5,
             velocity_margin: 0.5},
      upstream: [characterization.speed_curves, characterization.t95, characterization.motion_limits],
-     apply: {key: characterization.nav2_limits, restart: 'astro down nav; astro up nav (a vessel whose nav runs elsewhere, such as the sim: restart that)'}}
+     apply: {key: characterization.nav2_limits, restart: 'astro down navigation; astro up navigation (a vessel whose nav runs elsewhere, such as the sim: restart that)'}}
 
 groups:
   linear: [couple-surge, couple-sway, speed-surge, speed-sway]
