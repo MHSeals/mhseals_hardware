@@ -14,7 +14,7 @@ commands:
       Launches thruster_pwm_node and command_mux, plus calibrated_velocity_controller with controller:=true.
       Effort on topics.effort drives through the mux; RC and the keyboard lane take over.
     params:
-      - {name: use_sim_time, type: bool, default: false, description: 'Follow the simulator''s clock instead of the real one (simulator only).'}
+      - {name: use_sim_time, type: bool, default: auto, description: 'Follow the simulator''s clock instead of the real one; auto is on for a simulator robot (MHSEALS_SIM=true), else off.'}
       - {name: controller, type: bool, default: false, description: 'Also start the speed controller, which lets autonomy ask for speeds in m/s (needs the speed tests done).'}
       - {name: config_file, type: path, default: auto, description: 'The thruster settings file to drive with, e.g. ~/.config/mhseals/hardware.yaml; auto is the one in use.'}
     examples:
