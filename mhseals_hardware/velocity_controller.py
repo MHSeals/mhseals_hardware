@@ -1,11 +1,15 @@
 """Calibrated body-velocity to normalized-effort controller.
 
-The one unit boundary on the auto lane, before the command_mux: SI body velocity from Nav2
-on ``topics.auto`` becomes normalized effort on ``topics.effort``, the mux's auto input. The
-control law lives in ``velocity_law``; this node only wires it to ROS and publishes its live
-drift estimate on ``~/drift`` (odom frame, m/s). It drives only while the mux input is ``auto``
-(the contract in command_mux); any other input, or an unknown state, resets the law and sends
-neutral effort, so a hold, rc or manual leaves no stale integral behind. The node
+The one unit boundary before the command_mux, for two lanes. Auto: SI body velocity from Nav2
+on ``topics.auto`` becomes normalized effort on ``topics.effort``, the mux's auto input; it drives
+only while the mux input is ``auto`` (the contract in command_mux), and any other input, or an
+unknown state, resets its law and sends neutral effort, so a hold, rc or manual leaves no stale
+integral behind. Manual: SI body velocity from a person (the keyboard's speed mode, a sim
+window's keys) on ``topics.manual_velocity`` becomes effort on ``topics.manual``, the mux's manual
+input, so the keys drive straight and still outrank Nav2; it holds only for ``rc`` or ``hold`` (a
+person on the remote, a chosen stop). Each lane has its own law (same plant and gains, its own
+integral and observer). The control law lives in ``velocity_law``; this node only wires it to ROS
+and publishes the auto law's drift estimate on ``~/drift`` (odom frame, m/s). The node
 reads its config (``config_file``, ``-p`` overrides win) once and never watches the
 YAML; only the gains change live, through SetParameters (``command_timeout``, shared with
 the mux and the driver, applies at the next start, so the three never diverge). Callbacks run on one
@@ -35,6 +39,10 @@ from mhseals_hardware.ros_util import run_node, twist_from, twist_values
 from mhseals_hardware.velocity_law import Plant, VelocityLaw
 
 
+# The mux inputs that hold each lane: auto drives only on its own input; a person's keys yield only to a
+# person on the remote or a chosen stop.
+MANUAL_HOLDS = ('rc', 'hold')
+
 # The mux's latched ~/state, so the current hold reaches a controller started late.
 STATE_QOS = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
@@ -54,19 +62,26 @@ class VelocityController(Node):
         config = moved_parameters(self, load_config(value('config_file') or None))
         controller_section(declared(self, config['controller']))
         declared(self, config, ['command_timeout'])  # the one watchdog, shared with mux and driver
-        self._law = VelocityLaw(Plant(config), value('kp'), value('ki'), value('integral_limit'),
-                                value('drift_time_constant'), value('odom_timeout'),
-                                value('drift_command_limit'), value('drift_limit'),
-                                value('drift_carry'), value('proximity_distance'),
-                                value('obstacle_timeout'))
+        plant = Plant(config)
+
+        def law():
+            return VelocityLaw(plant, value('kp'), value('ki'), value('integral_limit'),
+                               value('drift_time_constant'), value('odom_timeout'),
+                               value('drift_command_limit'), value('drift_limit'),
+                               value('drift_carry'), value('proximity_distance'),
+                               value('obstacle_timeout'))
+        self._law, self._manual_law = law(), law()
         validate_drift_limit(self._law.drift_limit, self._law.plant.limits)
         self._held = True  # until the mux reports auto: neutral effort, a reset law
+        self._manual_held = False  # until the mux reports rc or hold
         self._frame = 'odom'
-        self._last_command = time.monotonic()
+        self._last_command = self._last_manual = time.monotonic()
         topics = config['topics']
         self._pub = self.create_publisher(Twist, topics['effort'], 10)
+        self._manual_pub = self.create_publisher(Twist, topics['manual'], 10)
         self._drift = self.create_publisher(Vector3Stamped, '~/drift', 10)
         self.create_subscription(Twist, topics['auto'], self._command, 10)
+        self.create_subscription(Twist, topics['manual_velocity'], self._manual_command, 10)
         self.create_subscription(Odometry, topics['odom'], self._odom, 10)
         self.create_subscription(String, topics['mux_state'], self._mux_state, STATE_QOS)
         self.create_subscription(Vector3Stamped, topics['obstacle'], self._obstacle, 10)
@@ -90,17 +105,8 @@ class VelocityController(Node):
             validate_drift_limit(values['drift_limit'], self._law.plant.limits)
         except (TypeError, ValueError) as error:
             return SetParametersResult(successful=False, reason=str(error))
-        candidate = copy.copy(self._law)
-        for name in GAIN_KEYS:
-            value = values[name]
-            setattr(candidate, name, numpy.array(value, float) if name in VECTOR_GAINS
-                    else float(value))
-        candidate.integral = numpy.clip(self._law.integral,
-                                        -candidate.integral_limit, candidate.integral_limit)
-        speed = math.hypot(*self._law.drift)
-        candidate.drift = self._law.drift * min(1.0, candidate.drift_limit / speed) if speed else \
-            self._law.drift.copy()
-        self._candidate_law = candidate  # unconsumed if any later callback refuses
+        # unconsumed if any later callback refuses
+        self._candidates = (retuned(self._law, values), retuned(self._manual_law, values))
         return SetParametersResult(successful=True)
 
     def _commit_gains(self, parameters):
@@ -111,16 +117,18 @@ class VelocityController(Node):
         """
         if not any(p.name in GAIN_KEYS for p in parameters):
             return
-        self._law = self._candidate_law
+        self._law, self._manual_law = self._candidates
 
     def _odom(self, message):
         self._frame = message.header.frame_id or self._frame
-        self._law.observe(twist_values(message.twist.twist), yaw_of(message.pose.pose.orientation),
-                          time.monotonic())
+        velocity, yaw, now = twist_values(message.twist.twist), yaw_of(message.pose.pose.orientation), time.monotonic()
+        for law in (self._law, self._manual_law):
+            law.observe(velocity, yaw, now)
 
     def _obstacle(self, message):
         """Nearest obstacle from the hull, base frame; NaN when none is near."""
-        self._law.observe_obstacle((message.vector.x, message.vector.y), time.monotonic())
+        for law in (self._law, self._manual_law):
+            law.observe_obstacle((message.vector.x, message.vector.y), time.monotonic())
 
     def _command(self, message):
         now = time.monotonic()
@@ -134,16 +142,35 @@ class VelocityController(Node):
         self._pub.publish(twist_from(effort))
         self._last_command = now
 
+    def _manual_command(self, message):
+        """A person's wanted body velocity, onto the manual lane. Zero holds still (the drift observer and
+        PI keep the boat where it is) for as long as it keeps coming; when it stops, the lane goes stale and
+        the mux falls through, as with the effort keyboard."""
+        now = time.monotonic()
+        self._last_manual = now
+        if self._manual_held:
+            self._manual_law.reset()
+            self._manual_pub.publish(Twist())
+            return
+        effort = self._manual_law.step(twist_values(message), now,
+                                       feedback=bool(self.get_parameter('feedback').value))
+        self._manual_pub.publish(twist_from(effort))
+
     def _mux_state(self, message):
         """Drive only while the mux input is auto; anything else, or unknown, resets.
 
         Nothing is published here: the mux forwards the auto lane only while its input is auto,
         and a zero on the transition would refresh a stale lane, so the mux would never idle.
         """
-        held = mux_input(message.data) != 'auto'
+        state = mux_input(message.data)
+        held = state != 'auto'
         if held and not self._held:
             self._law.reset()
         self._held = held
+        manual_held = state in MANUAL_HOLDS
+        if manual_held and not self._manual_held:
+            self._manual_law.reset()
+        self._manual_held = manual_held
 
     def _publish_drift(self):
         drift = Vector3Stamped()
@@ -153,11 +180,27 @@ class VelocityController(Node):
         self._drift.publish(drift)
 
     def _watchdog(self):
-        if time.monotonic() - self._last_command <= float(self.get_parameter('command_timeout').value):
+        timeout = float(self.get_parameter('command_timeout').value)
+        if time.monotonic() - self._last_manual > timeout:
+            self._manual_law.reset()  # the keys stopped: the next press starts from rest
+        if time.monotonic() - self._last_command <= timeout:
             return
         # The mux goes idle on its own; match it so the drift estimate keeps learning from
         # zero effort. Publishing here would keep the auto lane fresh, so the mux never idles.
         self._law.reset()
+
+
+def retuned(law, values):
+    """A copy of law with the validated gains in values: its observer and history kept, its integral
+    reprojected onto the new bounds and its drift onto the new limit."""
+    candidate = copy.copy(law)
+    for name in GAIN_KEYS:
+        value = values[name]
+        setattr(candidate, name, numpy.array(value, float) if name in VECTOR_GAINS else float(value))
+    candidate.integral = numpy.clip(law.integral, -candidate.integral_limit, candidate.integral_limit)
+    speed = math.hypot(*law.drift)
+    candidate.drift = law.drift * min(1.0, candidate.drift_limit / speed) if speed else law.drift.copy()
+    return candidate
 
 
 def main(args=None):

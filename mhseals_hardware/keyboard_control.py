@@ -28,8 +28,8 @@ def manual_panel(active='NEUTRAL', amplitude=0.25, chords=False, thruster=None, 
     elif velocity is not None:
         speed_line = ('[dim]G: release to autonomy (auto lane drives; any key takes over)[/]\n' +
                       ('[bold cyan]Speed mode (drift-corrected): the speed controller holds what you ask, '
-                      f'{amplitude:.0%} of top speed; V back to direct.[/] Needs drive --with controller and the '
-                      'remote in GUIDED.\n' if velocity == 'on' else
+                      f'{amplitude:.0%} of top speed; V back to direct.[/] Needs drive --with controller '
+                      '(the remote, if on, in GUIDED).\n' if velocity == 'on' else
                       '[bold red]Speed mode needs the speed tests applied (motion_limits.velocity).[/]\n'
                       if velocity == 'missing' else '[dim]V: speed mode (the controller corrects drift)[/]\n'))
     else:
@@ -219,7 +219,8 @@ def main(args=None):
     rclpy.init(args=args)
     node = Node('keyboard_control')
     publisher = node.create_publisher(Twist, config['topics']['manual'], 10)
-    speed = node.create_publisher(Twist, config['topics']['auto'], 10) if config['topics'].get('auto') else None
+    # speed mode drives the manual lane through the controller, so it still outranks Nav2
+    speed = node.create_publisher(Twist, config['topics']['manual_velocity'], 10)
     limits = ((config.get('characterization') or {}).get('motion_limits') or {}).get('velocity') or {}
     top = tuple(limits.get(axis) for axis in ('surge', 'sway', 'yaw'))
     top = top if all(isinstance(v, (int, float)) and v > 0 for v in top) else None

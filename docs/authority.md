@@ -34,12 +34,14 @@ velocity controller each read that section, so no node uses remaps.
 | Dir | Key (default) | Notes |
 |---|---|---|
 | in | `rc` (`/mavros/rc/in`) | RCIn, sensor QoS |
-| in | `manual` (`/cmd_vel/manual`) | effort from `keyboard` |
+| in | `manual` (`/cmd_vel/manual`) | effort from `keyboard`, or the velocity controller's manual lane |
 | in | `effort` (`/cmd_vel_effort`) | the auto lane: the velocity controller's output, or an effort publisher |
 | out | `applied` (`/cmd_vel/applied`) | what drove the boat: the driver mixes it, and analyses read it |
 | out | `mux_state` (`/command_mux/state`) | String JSON, reliable, transient-local, depth 1 |
 
-`topics.auto` (`/cmd_vel`) is the only SI velocity lane, and only the velocity controller reads it. The
+`topics.auto` (`/cmd_vel`, Nav2) and `topics.manual_velocity` (`/cmd_vel/manual_velocity`, a person: keyboard
+speed mode or a sim window's keys) are the SI velocity lanes, and only the velocity controller reads them; it
+drives the first onto `effort` and the second onto `manual`, so a person's keys still outrank Nav2. The
 mux sends output on every message of the active input, plus a keepalive at 25 Hz. The state is
 published when it changes and again at 1 Hz. Ages, rates, `pipeline_ms` and the wall-clock `since_ns`
 conversions do not count as a change (`command_mux.change_key`).

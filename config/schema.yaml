@@ -22,6 +22,7 @@ command_mux.ramp: {type: float, units: s, tier: live, doc: "Seconds to ramp the 
 topics.auto: {type: str, units: topic, tier: restart, doc: "SI body velocity from Nav2 (the only velocity lane); only the velocity controller reads it."}
 topics.effort: {type: str, units: topic, tier: restart, doc: "The mux auto input, effort: the velocity controller's output, or an effort publisher."}
 topics.manual: {type: str, units: topic, tier: restart, doc: "The mux manual input, effort (keyboard, a deadman lane)."}
+topics.manual_velocity: {type: str, units: topic, tier: restart, doc: "SI body velocity from a person (keyboard speed mode, a sim window's keys); the velocity controller tracks it onto topics.manual, so the keys outrank Nav2."}
 topics.rc: {type: str, units: topic, tier: restart, doc: "RC frames (mavros RCIn): the mux rc input, and the driver's stop channel."}
 topics.applied: {type: str, units: topic, tier: restart, doc: "The mux output, effort, which the driver mixes."}
 topics.mux_state: {type: str, units: topic, tier: restart, doc: "The mux state, latched (contract in command_mux): the driver pulses only while idle, the controller drives only while auto."}

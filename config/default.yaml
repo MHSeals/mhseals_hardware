@@ -72,6 +72,8 @@ topics:
   auto: /cmd_vel
   effort: /cmd_vel_effort
   manual: /cmd_vel/manual
+  # A person's SI body velocity (keyboard speed mode, a sim window's keys): the controller drives it on manual.
+  manual_velocity: /cmd_vel/manual_velocity
   rc: /mavros/rc/in
   applied: /cmd_vel/applied
   mux_state: /command_mux/state
