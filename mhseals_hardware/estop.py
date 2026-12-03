@@ -1,5 +1,5 @@
 """E-stop: the RC stop-channel edge, the operator's ``~/estop`` or a stalled heartbeat cuts
-ESC power through the MOSFET. Losing RC never cuts: the mux falls through and the command
+ESC power through the thruster group's power pin (tether). Losing RC never cuts: the mux falls through and the command
 timeout brings neutral.
 
 ROS-free and clock-injected. The edge is the command_mux rule itself
@@ -13,10 +13,12 @@ from mhseals_hardware.command_arbitration import Arbitration, mux_section
 
 
 class RemoteEstop:
-    """Watch RC frames; on the stop edge cut the MOSFET, go neutral, and latch."""
+    """Watch RC frames; on the stop edge cut the power pin, go neutral, and latch.
 
-    def __init__(self, outputs, config, enabled=True):
-        self.outputs = outputs
+    ``group`` is the claimed thruster group (tether GroupHandle): ``safe()`` and ``power``."""
+
+    def __init__(self, group, config, enabled=True):
+        self.group = group
         self.enabled = bool(enabled)
         self.rule = Arbitration.from_config(mux_section(config))
         self.cause = None
@@ -45,15 +47,15 @@ class RemoteEstop:
     def cut(self, cause, wall_ns):
         """Power off first, then neutral; latch even if a write fails, then re-raise."""
         self.cause, self.since_ns = cause, wall_ns
-        mosfet = getattr(self.outputs, 'mosfet', None)
+        power = self.group.power
         error = None
-        if mosfet is not None and mosfet.request is not None:
+        if power is not None and power.held:
             try:
-                mosfet.set_enabled(False)
+                power.write(False)
             except Exception as failure:
                 error = failure
         try:
-            self.outputs.neutral()
+            self.group.safe()
         except Exception as failure:
             error = error or failure
         if error is not None:
@@ -65,10 +67,10 @@ class RemoteEstop:
             return False, 'refused: flip the stop switch back up'
         if not self.latched:
             return True, 'not latched'
-        self.outputs.neutral()
-        mosfet = getattr(self.outputs, 'mosfet', None)
-        if mosfet is not None and mosfet.request is not None:
-            mosfet.set_enabled(True)
+        self.group.safe()
+        power = self.group.power
+        if power is not None and power.held:
+            power.write(True)
         cause, self.cause, self.since_ns = self.cause, None, None
         return True, f'cleared ({cause}); ESCs powered at neutral'
 

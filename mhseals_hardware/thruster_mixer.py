@@ -4,8 +4,9 @@ Conventions used throughout the package:
   * Body axes follow ROS REP 103: surge is +x forward, sway is +y port/left,
     yaw is +z counterclockwise seen from above.
   * Commands are normalized effort in [-1, 1] per axis, not m/s or rad/s.
-  * Thrusters are listed in canonical order FL, FR, RR, RL. ``channel_map``
-    says which physical PWM output (1-4) drives each canonical position.
+  * Thrusters are listed in canonical order FL, FR, RR, RL, the order of the pin map's thruster group;
+    the driver hands the pins efforts (thruster_efforts), each ESC pin's range makes the pulse.
+    The pulse helpers below (default ESC range, ``channel_map``) remain for printing and offline tools.
 """
 
 import math
@@ -55,13 +56,17 @@ def single_pulses(index, effort, channel_map, reversed=(False,) * 4):
     """Pulses (physical outputs 1-4) that run one thruster alone: canonical ``index`` (0 FL, 1 FR, 2 RR,
     3 RL) at ``effort`` (clamped to +/-SINGLE_MAX), the others neutral; reversed thrusters flip as in
     mix_stages, so a positive effort is that thruster's own forward thrust."""
+    return map_channels([effort_to_pulse(e) for e in single_efforts(index, effort, reversed)], channel_map)
+
+
+def single_efforts(index, effort, reversed=(False,) * 4):
+    """Efforts (FL, FR, RR, RL, after reversal) that run one thruster alone; see single_pulses."""
     index = int(index)
     if not 0 <= index < 4 or not math.isfinite(effort):
         raise ValueError(f'single thruster {index} at {effort}: index 0-3 and a finite effort')
     efforts = [0.0] * 4
     efforts[index] = max(-SINGLE_MAX, min(SINGLE_MAX, float(effort)))
-    flipped = [-e if flip else e for e, flip in zip(efforts, reversed)]
-    return map_channels([effort_to_pulse(e) for e in flipped], channel_map)
+    return [-e if flip else e for e, flip in zip(efforts, reversed)]
 
 
 def single_allowed(values, mux, age):
@@ -152,6 +157,14 @@ def validate_reverse_ratio(value):
     if type(value) not in (int, float) or not 0.5 <= value <= 1.0:
         raise ValueError('reverse_thrust_ratio must be a number in [0.5, 1]')
     return float(value)
+
+
+def thruster_efforts(command, mixer, reversed=(False,) * 4, decoupling=IDENTITY, decoupling_negative=None,
+                     reverse_ratio=1.0):
+    """Effort command -> effort per thruster (FL, FR, RR, RL, after reversal), what the ESC pins take; see
+    mix_stages (its ``flipped``)."""
+    return mix_stages(command, mixer, (1, 2, 3, 4), reversed, decoupling, decoupling_negative,
+                      reverse_ratio)['flipped']
 
 
 def thruster_pulses(command, mixer, channel_map, reversed=(False,) * 4, decoupling=IDENTITY,

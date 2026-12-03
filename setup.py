@@ -16,10 +16,10 @@ setup(
         ('share/' + package_name + '/config', sorted(glob('config/*.yaml'))),
         ('share/' + package_name + '/launch', ['launch/drive.launch.py']),
     ],
-    install_requires=['setuptools', 'rich', 'gpiod', 'PyYAML', 'numpy'],
+    install_requires=['setuptools', 'rich', 'PyYAML', 'numpy'],
     zip_safe=False,
     author='MHS Seals',
-    description='Native ODROID-M2 PWM thruster control for MHS Seals',
+    description='Thruster control for MHS Seals over tether',
     license='GPL-3.0',
     tests_require=['pytest'],
     entry_points={

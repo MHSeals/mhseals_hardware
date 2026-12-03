@@ -2,9 +2,10 @@
 # range appears only where validate_config enforces it; the mux values are checked as non-negative by Arbitration.
 # tier: live = changes in the running node through SetParameters; restart = applies at the next start
 # (every node reads the config once and never watches this file).
-estop_cuts_power: {type: bool, units: bool, tier: restart, doc: "The RC stop-channel edge cuts the MOSFET and latches it off until astro estop clear (the driver ~/clear)."}
-mosfet_heartbeat: {type: float, units: Hz, range: [0, 100], tier: restart, doc: "Toggle rate of the MOSFET enable for a heartbeat circuit: 0 holds a steady level, otherwise 10-100 (slower stalls the driver's 0.15 s heartbeat check)."}
-channel_map: {type: list, units: count, range: [1, 4], tier: restart, doc: "Canonical thruster FL, FR, RR, RL to physical output (1-based)."}
+estop_cuts_power: {type: bool, units: bool, tier: restart, doc: "The RC stop-channel edge cuts the group's power pin and latches it off until astro estop clear (the driver ~/clear)."}
+group: {type: str, units: name, tier: restart, doc: "The pin map group the driver claims: its ESC pins in FL, FR, RR, RL order and its power switch (astro tether); the power pin's heartbeat setting flips it for a heartbeat circuit (10-100 Hz, or 0)."}
+pwm_topic: {type: str, units: topic, tier: restart, doc: "UInt16MultiArray of the group's pulses in FL, FR, RR, RL order, us: the pins' readback (hardware) or the virtual pins (sim), at 20 Hz and after each command."}
+channel_map: {type: list, units: count, tier: restart, doc: "Always [1, 2, 3, 4]; the wiring is the order of the pin map group's pins. Kept so older tools and states load."}
 reversed: {type: list, units: bool, tier: restart, doc: "FL, FR, RR, RL: true flips a thruster wired or mounted backwards."}
 reverse_thrust_ratio: {type: float, units: "1", range: [0.5, 1.0], tier: restart, doc: "Full reverse over full forward thrust, used by the mixer."}
 decoupling: {type: list, units: "1", range: [-2, 2], tier: live, doc: "Correction C, rows and columns surge, sway, yaw (row-major, 9 values); diagonal positive. Live through SetParameters on the driver; decoupling_negative (C for an axis commanded below zero, null = follow C) takes the same rules."}

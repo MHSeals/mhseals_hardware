@@ -12,7 +12,7 @@ thrust, layer by layer: [docs/CONTROL.md](docs/CONTROL.md).
 astro up drive                      # driver + mux on the boat computer (drive.launch.py)
 astro up drive --with controller    # ... plus the velocity controller (needs a characterization)
 astro mix 0.5 0 0                   # what surge 0.5 becomes, stage by stage
-astro thrusters                     # drive each output, set wiring and pins
+astro thrusters                     # drive each thruster, set reversed
 astro estop                         # cut ESC power now; astro estop clear powers it again
 ```
 
@@ -23,17 +23,9 @@ neutral after 0.5 s and nothing stays locked. Only the RC stop switch and `astro
 
 ### Hardware
 
-| Output | J2 pin | PWM |
-| --- | --- | --- |
-| 1 | 7  | PWM7  |
-| 2 | 12 | PWM3  |
-| 3 | 15 | PWM15 |
-| 4 | 33 | PWM8  |
-| MOSFET enable | 13 | `mosfet_chip`, `mosfet_line` |
-| Signal ground | 6 | |
-
-`channel_map` decides which thruster each output drives. Run `scripts/install_odroid_access.sh` once per ODROID, on
-the host, so the container can reach the PWM channels.
+The thruster pins are the vessel profile's pin map (`pins.yaml`): the `group` named in the config lists the ESC pins
+in FL, FR, RR, RL order plus the power switch. `astro tether` shows and moves them; `astro thrusters wiring` fixes the
+order. Run `scripts/install_odroid_access.sh` once per ODROID, on the host, so the container can reach the pins.
 
 ### Configuration
 

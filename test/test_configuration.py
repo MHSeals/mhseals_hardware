@@ -13,13 +13,12 @@ from mhseals_hardware.keyboard import decode_key
 
 
 
-def test_persistent_mapping_and_pins(tmp_path, monkeypatch):
+def test_persistent_reversal(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.delenv('MHSEALS_HARDWARE_CONFIG', raising=False)
     config = load_config()
-    config['channel_map'] = [4, 3, 2, 1]
     config['reversed'] = [True, False, False, False]
-    target = save_config(config)   # every key, board addresses included, as a full saved config does
+    target = save_config(config)   # every key, as a full saved config does
     assert target.exists()
     assert load_config() == config
 
@@ -95,31 +94,25 @@ def test_cli_overrides_then_saves(tmp_path, monkeypatch):
     assert yaml.safe_load(config_path().read_text()) == {'reverse_thrust_ratio': 0.8}  # only the flag
 
 
-def test_an_operator_file_never_moves_a_board_address(tmp_path, monkeypatch):
-    """The boot access service prepares the defaults' and vessel's PWM and MOSFET files, not the operator's."""
-    monkeypatch.setenv('HOME', str(tmp_path))
-    monkeypatch.delenv('MHSEALS_HARDWARE_CONFIG', raising=False)
+def test_the_wiring_and_pins_are_the_pin_maps(tmp_path, caplog):
+    """An older operator file (a full snapshot) still names the pins: dropped with one warning. A wiring
+    permutation or a heartbeat only the pin map can now hold refuses, so neither is silently lost."""
     path = tmp_path / 'hardware.yaml'
-    path.write_text(f'mosfet_line: {load_defaults()["mosfet_line"] + 1}\n')
-    with pytest.raises(ValueError, match='vessel profile'):
+    path.write_text('output_backend: odroid\npwm_chips: [/sys/a, /sys/b, /sys/c, /sys/d]\n'
+                    'pwm_channels: [0, 0, 0, 0]\nfrequency: 50.0\nmosfet_chip: gpio3\nmosfet_line: 29\n'
+                    'mosfet_active_high: true\nmosfet_heartbeat: 0.0\nchannel_map: [1, 2, 3, 4]\n')
+    with caplog.at_level('WARNING', logger='mhseals_hardware.configuration'):
+        config = load_config(path)
+    assert 'pwm_chips' not in config and 'mosfet_line' not in config and config['group'] == 'thrusters'
+    assert 'moved to the pin map' in caplog.text
+    path.write_text('mosfet_heartbeat: 20\n')
+    with pytest.raises(ValueError, match='heartbeat: 20 on the thruster group'):
         load_config(path)
-    chips = load_defaults()['pwm_chips']
-    with pytest.raises(ValueError, match='pwm_chips'):
-        update_config({'pwm_chips': chips[1:] + chips[:1]}, tmp_path / 'other.yaml')
-    with pytest.raises(ValueError, match='mosfet_chip'):   # a snapshot writer refuses at save, not at start
-        save_config(dict(load_defaults(), mosfet_chip='other'), tmp_path / 'other.yaml')
-    assert not (tmp_path / 'other.yaml').exists()
-    # A bench tool may still open another line for one run, but --save-config never persists it.
-    def bench():
-        parser = argparse.ArgumentParser()
-        parser.add_argument('--mosfet-line', type=int)
-        return parser
-    assert configure_args(bench(), ['--mosfet-line', '5']).mosfet_line == 5
-    with pytest.raises(ValueError, match='mosfet_line'):
-        configure_args(bench(), ['--mosfet-line', '5', '--save-config'])
-    assert not config_path().exists()
-    configure_args(bench(), ['--save-config'])   # no override: no empty operator file
-    assert not config_path().exists()
+    path.write_text('channel_map: [1, 3, 2, 4]\n')
+    with pytest.raises(ValueError, match='the thruster wiring is the pin map now'):
+        load_config(path)
+    with pytest.raises(ValueError, match='group'):
+        update_config({'group': ''}, tmp_path / 'other.yaml')
 
 
 @pytest.mark.parametrize(('sequence', 'key'), [
@@ -146,12 +139,13 @@ def test_update_only_persists_explicit_settings(tmp_path):
     from mhseals_hardware.configuration import update_config
     path = tmp_path / 'hardware.yaml'
     path.write_text('reverse_thrust_ratio: 0.8\n')
-    update_config({'channel_map': [2, 1, 3, 4]}, path)
-    assert yaml.safe_load(path.read_text()) == {'reverse_thrust_ratio': 0.8, 'channel_map': [2, 1, 3, 4]}
+    update_config({'reversed': [False, True, False, False]}, path)
+    assert yaml.safe_load(path.read_text()) == {'reverse_thrust_ratio': 0.8,
+                                                'reversed': [False, True, False, False]}
     assert load_config(path)['command_timeout'] > 0
     before = path.read_text()
     with pytest.raises(ValueError):
-        update_config({'channel_map': [1]}, path)
+        update_config({'reversed': [True]}, path)
     assert path.read_text() == before
 
 
@@ -253,29 +247,6 @@ def test_invalid_hardware_epoch_fails(value, tmp_path):
         update_config({'hardware_epoch': value}, str(tmp_path / 'hardware.yaml'))
 
 
-@pytest.mark.parametrize('value', [0, 0.0, 10, 20.0, 100])
-def test_mosfet_heartbeat_is_off_or_fast_enough(value, tmp_path):
-    update_config({'mosfet_heartbeat': value}, str(tmp_path / 'hardware.yaml'))
-    assert load_config(str(tmp_path / 'hardware.yaml'))['mosfet_heartbeat'] == value
-
-
-@pytest.mark.parametrize('value', [0.5, 3.3, 9.99, -1, 101, float('nan'), True, '20'])
-def test_slow_or_invalid_mosfet_heartbeat_fails(value, tmp_path):
-    with pytest.raises(ValueError, match='mosfet_heartbeat'):
-        update_config({'mosfet_heartbeat': value}, str(tmp_path / 'hardware.yaml'))
-
-
-def test_an_operator_file_with_the_old_heartbeat_key_loads_with_a_warning(tmp_path, caplog):
-    path = tmp_path / 'hardware.yaml'
-    path.write_text('mosfet_heartbeat_hz: 20\n')
-    with caplog.at_level('WARNING', logger='mhseals_hardware.configuration'):
-        assert load_config(str(path))['mosfet_heartbeat'] == 20
-    assert 'mosfet_heartbeat_hz is deprecated' in caplog.text
-    update_config({'frequency': load_config(str(path))['frequency']}, str(path))
-    assert 'mosfet_heartbeat_hz' not in path.read_text()
-    assert load_config(str(path))['mosfet_heartbeat'] == 20
-
-
 def test_old_controller_topic_keys_still_arm_with_one_warning(tmp_path, monkeypatch):
     from mhseals_hardware import configuration
     warned = []
@@ -373,21 +344,6 @@ def test_a_bad_topics_section_is_refused(tmp_path, section):
     path.write_text('topics: ' + section + '\n')
     with pytest.raises(ValueError, match='topics'):
         load_config(path)
-
-
-def test_an_operator_file_with_both_heartbeat_names_is_refused(tmp_path):
-    path = tmp_path / 'hardware.yaml'
-    path.write_text('mosfet_heartbeat_hz: 20\nmosfet_heartbeat: 30\n')
-    with pytest.raises(ValueError, match='keep mosfet_heartbeat'):
-        load_config(str(path))
-
-
-def test_schema_documents_the_mosfet_heartbeat_floor():
-    from pathlib import Path
-    import yaml
-    schema = yaml.safe_load((Path(__file__).parents[1] / 'config/schema.yaml').read_text())
-    assert schema['mosfet_heartbeat']['range'] == [0, 100]
-    assert '10-100' in schema['mosfet_heartbeat']['doc']
 
 
 def test_controller_partial_merge(tmp_path):

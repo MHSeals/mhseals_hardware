@@ -96,7 +96,7 @@ it refuses while the RC stop switch is still down. While the cut is latched, the
 |---|---|---|
 | `rc-stop` | falling edge on `command_mux.stop_ch` (the mux edge rule itself) | `estop_cuts_power` |
 | `operator` | the `~/estop` service (std_srvs/Trigger) | always |
-| `stall` | a heartbeat flip gap over `HEARTBEAT_STALL` (section 4) | `mosfet_heartbeat` > 0 |
+| `stall` | a heartbeat flip gap over `HEARTBEAT_STALL` (section 4) | power pin `heartbeat` > 0 |
 
 With `estop_cuts_power` true, the stop-switch edge both holds the mux and cuts ESC power. With it false,
 the edge only holds the mux (cause `stop_channel`, until the switch goes back up) and power stays on. A
@@ -111,8 +111,8 @@ Losing RC never cuts: the mux falls through and the command timeout brings neutr
 | RC mode switch at HOLD | move the switch out of HOLD |
 | RC stop channel (`rc-stop` latch) | flip the switch up, then `astro estop clear` |
 | `astro estop` (`operator` latch) | `astro estop clear` |
-| heartbeat `stall` latch (only with `mosfet_heartbeat` > 0) | `astro estop clear` |
-| another program holds the pins or the MOSFET line | `astro thrusters free` |
+| heartbeat `stall` latch (only with power pin `heartbeat` > 0) | `astro estop clear` |
+| another program holds the pins or the power pin | `astro tether free` |
 | command timeout (neutral) | send any command |
 
 ## 4. MOSFET heartbeat
@@ -125,7 +125,7 @@ death leaves the enable pin at its last level.
   pulse width from 100 kΩ and 2.2 µF), whose output drives the MOSFET module. Pull-downs on its input
   and on the module input mean that a released, unplugged or unpowered stage reads as off. Use the gpiod
   line, never a hardware PWM pin, because kernel PWM keeps running after the process dies.
-- **Driver:** with `mosfet_heartbeat` at N Hz (0 means a steady level, for no circuit), a ROS timer on
+- **Driver:** with the power pin's `heartbeat` (pin map) at N Hz (0 means a steady level, for no circuit), a ROS timer on
   the driver's executor flips the line every 1/(2N) s while it is powered. A hung node therefore stops
   the edges. A gap over `HEARTBEAT_STALL` (0.15 s) latches a `stall` cut, so a node that resumes cannot
   power the ESCs again. An e-stop and shutdown hold a steady inactive level.

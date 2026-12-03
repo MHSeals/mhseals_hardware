@@ -14,13 +14,12 @@ commands:
       Launches thruster_pwm_node and command_mux, plus calibrated_velocity_controller with controller:=true.
       Effort on topics.effort drives through the mux; RC and the keyboard lane take over.
     params:
-      - {name: output_backend, choices: [odroid, topic], default: auto, description: 'Where the thruster signals go: odroid for the real thrusters, topic for the simulator; auto keeps the saved setting.'}
       - {name: use_sim_time, type: bool, default: false, description: 'Follow the simulator''s clock instead of the real one (simulator only).'}
       - {name: controller, type: bool, default: false, description: 'Also start the speed controller, which lets autonomy ask for speeds in m/s (needs the speed tests done).'}
       - {name: config_file, type: path, default: auto, description: 'The thruster settings file to drive with, e.g. ~/.config/mhseals/hardware.yaml; auto is the one in use.'}
     examples:
       - ros2 launch mhseals_hardware drive.launch.py
-      - ros2 launch mhseals_hardware drive.launch.py output_backend:=topic use_sim_time:=true
+      - ros2 launch mhseals_hardware drive.launch.py use_sim_time:=true
 
   - name: estop
     level: core
@@ -28,7 +27,7 @@ commands:
     run: ros2 service call /thruster_pwm_node/estop std_srvs/srv/Trigger
     summary: Emergency stop - cut power to the thrusters right now; they stay off until you run astro estop clear.
     notes: The stop switch on the remote does the same.
-    details: Cuts ESC power through the MOSFET and latches with cause operator.
+    details: Cuts ESC power through the thruster group's power pin and latches with cause operator.
 
   - name: estop clear
     level: core
@@ -61,12 +60,12 @@ commands:
     host: boat_computer
     conflicts: [{drive: 'it holds the thruster pins; thrusters needs them'}]
     run: ros2 run mhseals_hardware thrusters
-    summary: The thruster workbench - spin each thruster by hand, fix which wire goes where, and save it. Use it after rewiring or swapping a thruster.
-    notes: The keys are listed at the bottom; s shows what changed and y saves it. Secure the boat and keep hands clear of the propellers.
+    summary: The thruster workbench - spin each thruster by hand and mark the ones that push the wrong way. Use it after rewiring or swapping a thruster.
+    notes: The keys are listed at the bottom; s saves which thrusters are reversed. Secure the boat and keep hands clear of the propellers.
     details: >-
-      Drives each output with a strength bar and sets wiring and pins, saved to the vessel profile. Keys in
-      groups (Drive, Wiring, Power); p lists every J2 PWM pin with its overlay state; a pulse opens the outputs
-      (MOSFET on, ESCs held neutral 3 s); k frees pins another program holds. astro stops the drive stack first.
+      Drives each pin of the pin map's thruster group with a strength bar; z/x go to each pin's own min/max. A pulse
+      claims the group (power on, ESCs held neutral 3 s); m switches the power. Moving a pin is astro tether, and
+      astro tether free stops another holder. astro stops the drive stack first.
     examples:
       - astro thrusters
 
@@ -78,37 +77,10 @@ commands:
     run: ros2 run mhseals_hardware thrusters wiring
     summary: Find out which wire drives which thruster - it spins each one briefly and you say which moved and which way.
     notes: Tie the boat up with the propellers in the water and clear. It saves the answers for you.
-    details: Saves channel_map and reversed to hardware.yaml; astro stops the drive stack first (it holds the pins).
+    details: Moves the thruster pins in the vessel's pins.yaml so each name drives its own thruster, and saves reversed to hardware.yaml; astro stops the drive stack first (it holds the pins).
     params:
       - {name: --manual, type: bool, description: 'Type in the wiring yourself instead of spinning the thrusters.'}
-      - {name: --output-backend, choices: [odroid, topic], default: auto, description: 'odroid for the real thrusters, topic for the simulator; auto keeps the saved setting.'}
       - {name: --config, type: path, default: auto, description: 'The thruster settings file the wiring is saved to, e.g. ~/.config/mhseals/hardware.yaml; auto is the one in use.'}
-
-  - name: thrusters mosfet
-    level: core
-    host: boat_computer
-    conflicts: [{drive: 'it holds the thruster pins; thrusters mosfet needs them'}]
-    run: ros2 run mhseals_hardware thrusters mosfet
-    summary: Switch the thrusters' power on and hold it (without spinning anything), to check the power wiring with a meter or listen for the ESC beeps.
-    notes: Ctrl-C or thrusters free switches it off again.
-    details: Holds the MOSFET enable (ESC power) on and writes no PWM; SIGTERM also releases it.
-    params:
-      - {name: --seconds, type: float, description: 'Switch the power off again after this many seconds, e.g. 5; leave empty to hold it until you stop it.'}
-      - {name: --config, type: path, default: auto, description: 'The thruster settings file naming the power switch pin, e.g. ~/.config/mhseals/hardware.yaml; auto is the one in use.'}
-    examples:
-      - astro thrusters mosfet --seconds 5
-
-  - name: thrusters free
-    level: core
-    host: boat_computer
-    run: ros2 run mhseals_hardware thrusters free
-    summary: Unstick the thrusters when another program is still holding them - it stops that program and leaves every thruster at rest.
-    notes: One line per thruster; every line should say free. Use --check to only see who holds them.
-    details: Stops every program holding the thruster pins or MOSFET, sets neutral and releases them; exit 0 when every row is free.
-    params:
-      - {name: --check, type: bool, description: 'Only report which program holds each pin, and stop nothing.'}
-    examples:
-      - astro thrusters free --check
 
   - name: thrusters mix
     level: core
@@ -116,7 +88,7 @@ commands:
     run: ros2 run mhseals_hardware mix
     summary: Show how one movement command turns into the four thruster pulses, step by step (or live with --live) - handy to see what a couple apply changed.
     notes: Give three numbers, e.g. 0.5 0 0 for half ahead, or --live to follow what the boat is doing now. Nothing moves.
-    details: Prints every mixer stage (C/C-, M rows, thrust sum, e|e|, desaturation, reversed, PWM, channel); --live follows topics.applied.
+    details: Prints every mixer stage (C/C-, M rows, thrust sum, e|e|, desaturation, reversed, PWM per thruster); --live follows topics.applied.
     params:
       - {name: surge, type: float, required: false, description: 'Forward effort from -1 (full reverse) to 1 (full ahead), e.g. 0.5.'}
       - {name: sway, type: float, required: false, description: 'Sideways effort from -1 (full left) to 1 (full right), e.g. 0.'}
@@ -195,11 +167,3 @@ commands:
       - {name: file, type: path, required: false, default: auto, description: 'The thruster settings file to check; auto is the one in use ($MHSEALS_HARDWARE_CONFIG or ~/.config/mhseals/hardware.yaml).'}
     examples:
       - ros2 run mhseals_hardware config_check ~/.config/mhseals/hardware.yaml
-
-  - name: odroid_access
-    level: setup
-    host: boat_computer
-    run: ~/astro_dock/src/mhseals_hardware/scripts/install_odroid_access.sh
-    summary: One-time setup on a new boat computer that lets the software control the thruster pins and power switch.
-    notes: Run it once on the boat computer itself (it asks for sudo), then recreate the container.
-    details: Installs the ODROID host service that exports the PWM channels and grants access to them and the MOSFET bank.

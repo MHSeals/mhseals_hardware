@@ -1,14 +1,14 @@
 """thrusters: the thruster bench tools.
 
-    thrusters [test|config]          the thrusters screen: drive each output, set the wiring and pins
-    thrusters wiring [--manual]      pulse each output in turn and say what moved; saves channel_map, reversed
-    thrusters mosfet [--seconds N]   hold the MOSFET (ESC power) on; Ctrl-C releases it
-    thrusters free [--check]         stop whatever holds the pins, neutral, release; report each output
+    thrusters [test|config]          the thrusters screen: drive each thruster of the pin map's group
+    thrusters wiring [--manual]      pulse each pin in turn and say what moved; fixes the pin map, saves reversed
 """
 
 import sys
 
-SUBCOMMANDS = ('test', 'config', 'wiring', 'mosfet', 'free')
+SUBCOMMANDS = ('test', 'config', 'wiring')
+# Gone to tether: what to type instead.
+MOVED = {'mosfet': 'astro tether test thruster_power on', 'free': 'astro tether free'}
 
 
 def main(args=None):
@@ -23,12 +23,9 @@ def main(args=None):
     if sub == 'wiring':
         from mhseals_hardware.identification import main as wiring
         return wiring(rest)
-    if sub == 'mosfet':
-        from mhseals_hardware.mosfet import main as mosfet
-        return mosfet(rest)
-    if sub == 'free':
-        from mhseals_hardware.free import main as free
-        return free(rest)
+    if sub in MOVED:
+        print(f'thrusters {sub} is gone: use {MOVED[sub]}', file=sys.stderr)
+        return 2
     print(__doc__.rstrip(), file=sys.stdout if sub in ('-h', '--help') else sys.stderr)
     return 0 if sub in ('-h', '--help') else 2
 

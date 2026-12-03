@@ -265,7 +265,7 @@ def test_mix_stages_are_the_driver_path_and_mix_prints_them():
     assert stages['columns'] == ['C', 'C-', 'C'] and stages['peak'] > 1
     assert stages['effort'] == pytest.approx([raw / stages['peak'] for raw in stages['raw']])
     text = '\n'.join(render((0.5, 0, 0), load_defaults()))
-    assert 'outputs 1-4 (us): 1300 1300 1700 1700' in text
+    assert 'FL, FR, RR, RL (us): 1300 1300 1700 1700' in text
 
 
 def test_single_thruster_runs_one_output_through_the_wiring_and_flips():

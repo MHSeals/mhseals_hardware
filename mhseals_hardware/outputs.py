@@ -1,104 +1,41 @@
-"""Thruster output backends selected by the ``output_backend`` config key.
+"""The thrusters' pins: the config's ``group`` of the robot's pin map, claimed through tether.
 
-``odroid`` drives the ODROID's PWM pins. ``topic`` publishes the same four
-pulse widths on a ROS topic for a simulator (crane_ml), so the simulated boat
-receives exactly what the pins would: after the mixer, the channel map and the
-calibration. Both share one interface: ``open``, ``set_pulse_widths``,
-``neutral``, ``readback`` (what the outputs hold now), ``close``.
+The group lists four ESC pins in the mixer's canonical order FL, FR, RR, RL and, optionally, the switch that
+powers the ESCs. Which board and physical pin each one is (an ODROID header, a microcontroller, a simulator's
+virtual board) is the pin map's business, never this package's.
 """
 
-import threading
-
-from mhseals_hardware.odroid_pwm import OdroidPWMOutputs
-from mhseals_hardware.thruster_mixer import MAX_PWM, MIN_PWM, NEUTRAL_PWM
-
-BACKENDS = ('odroid', 'topic')
-# A simulator treats a silent topic as a lost link, so the last pulses are
-# repeated even when the commands stop changing.
-REPUBLISH_HZ = 20.0
+from mhseals_hardware.thruster_mixer import POSITIONS
 
 
-class TopicPWMOutputs:
-    """Publish physical-output pulse widths (outputs 1-4, µs) as UInt16MultiArray.
-
-    With ``node`` the publisher lives on that node (thruster_pwm_node);
-    without, ``open`` starts a private node and spin thread, for standalone
-    tools such as `thrusters wiring`.
-    """
-
-    def __init__(self, topic='/thrusters/pwm', node=None, neutral_us=NEUTRAL_PWM,
-                 message_type=None):
-        self.topic = topic
-        self.node = node
-        self.neutral_us = int(neutral_us)
-        self.message_type = message_type
-        self.pulses = [self.neutral_us] * 4
-        self.publisher = self.timer = self.executor = self.thread = None
-        self.own_node = node is None
-        self.started_rclpy = False
-
-    def open(self):
-        if self.message_type is None:
-            from std_msgs.msg import UInt16MultiArray
-            self.message_type = UInt16MultiArray
-        if self.own_node:
-            import rclpy
-            from rclpy.executors import SingleThreadedExecutor
-            if not rclpy.ok():
-                rclpy.init()
-                self.started_rclpy = True
-            self.node = rclpy.create_node('thruster_pwm_outputs')
-            self.executor = SingleThreadedExecutor()
-            self.executor.add_node(self.node)
-            self.thread = threading.Thread(target=self.executor.spin, daemon=True)
-            self.thread.start()
-        self.publisher = self.node.create_publisher(self.message_type, self.topic, 10)
-        self.timer = self.node.create_timer(1.0 / REPUBLISH_HZ, self._publish)
-        self.neutral()
-        return self
-
-    def _publish(self):
-        self.publisher.publish(self.message_type(data=list(self.pulses)))
-
-    def set_pulse_widths(self, values):
-        values = [int(round(value)) for value in values]
-        if len(values) != 4:
-            raise ValueError('exactly four pulse widths are required')
-        if any(not MIN_PWM <= value <= MAX_PWM for value in values):
-            raise ValueError(f'pulse widths must be within {MIN_PWM}-{MAX_PWM} µs')
-        self.pulses = values
-        self._publish()
-
-    def neutral(self):
-        self.set_pulse_widths([self.neutral_us] * 4)
-
-    def readback(self):
-        """The pulse widths the topic carries now, µs."""
-        return list(self.pulses)
-
-    def close(self, unexport=False):
-        if self.publisher is None:
-            return
-        self.node.destroy_timer(self.timer)
-        for _ in range(3):  # neutral last, repeated in case one is dropped
-            self.neutral()
-        self.node.destroy_publisher(self.publisher)
-        self.publisher = None
-        if self.own_node:
-            self.executor.shutdown(timeout_sec=1)
-            self.node.destroy_node()
-            if self.started_rclpy:
-                import rclpy
-                rclpy.try_shutdown()
+def thruster_group(config, pin_map=None):
+    """(pin map, group) for ``config['group']``, checked: four esc pins and at most a switch for power."""
+    from tether import pinmap
+    pin_map = pin_map or pinmap.load()
+    group = pin_map.groups.get(config['group'])
+    if group is None:
+        raise ValueError(f'pin map {pin_map.file} has no group {config["group"]!r} '
+                         f'(groups: {", ".join(pin_map.groups) or "none"}; astro tether list)')
+    kinds = [pin_map.pins[name].kind.name for name in group.pins]
+    if len(kinds) != len(POSITIONS) or set(kinds) != {'esc'}:
+        raise ValueError(f'group {group.name} must list {len(POSITIONS)} esc pins (FL, FR, RR, RL), '
+                         f'not {", ".join(f"{n} ({k})" for n, k in zip(group.pins, kinds))}')
+    return pin_map, group
 
 
-OUTPUT_KEYS = ('output_backend', 'pwm_topic', 'pwm_chips', 'pwm_channels', 'mosfet_chip',
-               'mosfet_line', 'mosfet_active_high')
+def open_thrusters(config, pin_map=None):
+    """Claim the thruster group: (Pins, GroupHandle), every ESC at neutral and the power on."""
+    from tether import claim
+    pin_map, group = thruster_group(config, pin_map)
+    pins = claim.claim(pin_map, [group.name])
+    return pins, pins.group(group.name)
 
 
-def make_outputs(config, node=None):
-    """Thruster outputs for a hardware config; ``node`` hosts a topic publisher."""
-    backend = config['output_backend']
-    if backend == 'topic':
-        return TopicPWMOutputs(config['pwm_topic'], node)
-    return OdroidPWMOutputs.from_config(config)
+def power_on(group):
+    """True while the group's power pin is held and on (False without one)."""
+    power = group.power
+    return bool(power is not None and power.held and power.value)
+
+
+def power_state(group):
+    return 'none' if group.power is None else 'on' if power_on(group) else 'off'

@@ -24,11 +24,11 @@ L1 thruster law  e_i = sgn(T_i) sqrt|T_i| (/ r when < 0), r = 0.8
   RL  +1.000 +1.000 -1.000     +0.555  +0.000  +0.000   +0.308  +0.555
   desaturation: peak |e| 1.000 -> every e_i / 1.000
 
-L0 PWM  reversed flips e; pulse = clip(1500 + 400 e, 1100, 1900); channel_map routes
-  thr   e_i     reversed  e_out   pulse  -> output
-  FL   -0.515   False    -0.515    1294  -> 1
+L0 PWM  reversed flips e; pulse = clip(1500 + 400 e, 1100, 1900) (the pin map's ESC defaults)
+  thr   e_i     reversed  e_out   pulse
+  FL   -0.515   False    -0.515    1294
   ...
-outputs 1-4 (us): 1294 1306 1678 1722
+FL, FR, RR, RL (us): 1294 1306 1678 1722
 ```
 
 Read it top down:
@@ -53,7 +53,7 @@ The stack is a forward mix plus layered corrections, not an inverse allocation.
 |---|---|---|---|
 | L0 PWM | pulse = clip(1500 + 400·e, 1100, 1900) | fixed | – |
 | L1 thruster law | thrust = e·\|e\|, × r when reversed | `reverse_thrust_ratio` | (bollard, later) |
-| L2 geometry mix | u_ik = M_i·part_k; T_i = Σ_k u_ik\|u_ik\|; e = sgn·√\|T\|; uniform desaturation | `thruster_matrix`, `channel_map`, `reversed` | `wiring` |
+| L2 geometry mix | u_ik = M_i·part_k; T_i = Σ_k u_ik\|u_ik\|; e = sgn·√\|T\|; uniform desaturation | `thruster_matrix`, `reversed` | `wiring` |
 | L3 decoupling | part_k = C[:,k]·cmd_k (C⁻ when cmd_k < 0) | `decoupling`, `decoupling_negative` | `couple-surge`, `-sway`, `-yaw` |
 | L4 speed curve | e\|e\| = d1·v + d2·v\|v\| per signed axis | `characterization.speed_curves` | `speed-surge`, `-sway`, `-yaw` |
 | L5 response | τ = t95 / 3 (first order) | `characterization.t95`, `motion_limits` | the same `speed-*` tests |
@@ -101,9 +101,9 @@ stale when a key below it changes (for example, a new C makes the speed curves s
   thrust rather than effort keeps a diagonal straight. When any `|e|` is over 1, all four are divided by
   the largest, so the direction is kept and only the magnitude is lost.
 - **Keys:** `thruster_matrix` M (rows FL, FR, RR, RL; columns surge, sway, yaw), then `reversed` (a
-  thruster wired or mounted backwards) and `channel_map` (canonical FL, FR, RR, RL to outputs 1–4). The
-  wiring keys live in the vessel profile's `thrusters:` section.
-- **Test:** `astro wiring` (stop `drive` first, boat tied up): pulses each output and asks what moved.
+  thruster wired or mounted backwards). Which pin drives each thruster is the pin map's thruster group, in
+  FL, FR, RR, RL order (`astro tether`).
+- **Test:** `astro wiring` (stop `drive` first, boat tied up): pulses each thruster pin and asks what moved.
 
 ```text
 FL  -1  +1  +1
@@ -170,7 +170,7 @@ sits `command_mux`: duplicate > RC > chosen stop > keyboard > auto (ramped in fr
 - **Key:** `characterization.nav2_limits: {velocity: [vx, vy, wz], acceleration: [ax, ay, az]}`.
   mhseals_nav reads it at launch through this package's loader.
 - **Test:** `nav2` needs no motion. Apply it and restart navigation. Critic weights are tuned after, with
-  `astro trial` ([mhseals_nav](https://github.com/MHSeals/mhseals_nav#usage)).
+  `astro trial` ([mhseals_nav: Tuning Nav2](https://github.com/MHSeals/mhseals_nav#tuning-nav2)).
 
 ## Where the values live
 

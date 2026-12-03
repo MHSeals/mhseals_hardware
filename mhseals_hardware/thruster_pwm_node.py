@@ -1,18 +1,20 @@
-"""Mix ROS effort commands into thruster pulses: ODROID PWM pins or a simulator topic.
+"""Mix ROS effort commands into the thruster pins: the config's ``group`` of the robot's pin map.
 
 Input: ``topics.applied`` (Twist effort, the command_mux output) goes through the decoupling,
-mixer, reversals and channel map (thruster_mixer, docs/CONTROL.md) to four pulses. Without a
-message for ``command_timeout`` the outputs go neutral.
+mixer and reversals (thruster_mixer, docs/CONTROL.md) to four efforts, which the group's ESC pins
+(FL, FR, RR, RL; tether) turn into pulses. Without a message for ``command_timeout`` they go
+neutral. Which board and pin each thruster is, and whether it is real or a simulator's virtual
+board, is the pin map's (astro tether).
 
-Output: the pulses on the configured backend, and always on ``pwm_topic`` (UInt16MultiArray,
-physical outputs 1-4, us) at 20 Hz: with the topic backend that topic is the output itself,
-with the odroid backend it is the pins' readback, so a bag always holds the actuation.
+Output: the pins; their pulses on ``pwm_topic`` (UInt16MultiArray, FL, FR, RR, RL, us, read back
+from the pins) at 20 Hz and after each command, and on /pins/state with every other pin owner, so
+a bag and a simulator always see the actuation.
 
-Safety: with ``estop_cuts_power`` the RC stop-channel edge on ``topics.rc`` cuts the MOSFET and
-latches (estop.py). The ``~/estop`` service (std_srvs/Trigger) is the operator's e-stop: the
+Safety: with ``estop_cuts_power`` the RC stop-channel edge on ``topics.rc`` cuts the group's power
+pin and latches (estop.py). The ``~/estop`` service (std_srvs/Trigger) is the operator's e-stop: the
 same latched cut. ``~/clear`` (std_srvs/Trigger, ``astro estop clear``) powers the ESCs again at
-neutral; it refuses while the stop switch is still down. Losing RC never cuts: the mux falls through and the command timeout brings neutral. SIGTERM shuts down like Ctrl+C. ``mosfet_heartbeat`` toggles the enable for a
-heartbeat circuit. ``~/status`` (latched String JSON) reports the MOSFET, the e-stop and the
+neutral; it refuses while the stop switch is still down. Losing RC never cuts: the mux falls through and the command timeout brings neutral. SIGTERM shuts down like Ctrl+C. The power pin's ``heartbeat`` toggles it for a
+heartbeat circuit. ``~/status`` (latched String JSON) reports the power, the e-stop and the
 live correction.
 
 Config: read once at start (``config_file``, ``-p`` overrides win). Only the correction C
@@ -36,20 +38,23 @@ from rclpy.qos import (QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy,
 from std_msgs.msg import Float32MultiArray, String, UInt16MultiArray
 from std_srvs.srv import Trigger
 
+from tether import ros as pins_ros
+
 from mhseals_hardware.configuration import (
-    BrokenState, board_unchanged, config_sha, declared, load_layers, plain, validate_config,
+    BrokenState, config_sha, declared, load_layers, plain, validate_config,
 )
 from mhseals_hardware.estop import RemoteEstop
-from mhseals_hardware.outputs import OUTPUT_KEYS, make_outputs
+from mhseals_hardware.outputs import open_thrusters, power_on, power_state
 from mhseals_hardware.ros_util import run_node, twist_values
 from mhseals_hardware.thruster_mixer import (
-    single_allowed, single_pulses,
-    thruster_pulses, validate_channel_map, validate_decoupling, validate_mixer,
+    single_allowed, single_efforts, thruster_efforts, validate_decoupling, validate_mixer,
     validate_reverse_ratio, validate_reversed,
 )
 
-READBACK_HZ = 20.0  # pwm_topic rate when the outputs are pins (the topic backend repeats itself)
+READBACK_HZ = 20.0  # pwm_topic rate (also published after each command); a simulator treats silence as loss
 HEARTBEAT_STALL = 0.15  # s between flips; under the heartbeat circuit's ~0.22 s timeout
+# Under 10 Hz a flip is more than HEARTBEAT_STALL away; over 100 Hz the circuit cannot follow.
+HEARTBEAT_RANGE = (10.0, 100.0)
 # The only settings that change in a running driver, through SetParameters.
 PARAMETER_KEYS = ('decoupling', 'decoupling_negative')
 STATUS_QOS = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
@@ -65,30 +70,34 @@ class ThrusterPWMNode(Node):
         # mappings (command_mux, controller, characterization) come from the YAML only.
         self.declare_parameter('config_file', '')
         config_file = self.get_parameter('config_file').value or None
-        loaded, self.map_source, self.profile = load_layers(config_file)  # the ready line names both
-        self.config = validate_config(board_unchanged(declared(self, loaded)))
-        if self.config['channel_map'] != loaded['channel_map']:
-            self.map_source = '-p channel_map'
+        loaded, _, self.profile = load_layers(config_file)
+        self.config = validate_config(declared(self, loaded))
         self.declared = {key for key, value in self.config.items() if not isinstance(value, dict)}
         self.session = uuid.uuid4().hex[:8]
         self.status_pub = self.create_publisher(String, '~/status', STATUS_QOS)
         self.apply(self.config)
-        # Opening arms the ESCs at neutral; destroy_node disarms them.
-        self.outputs = make_outputs(self.config, node=self).open()
+        # Opening arms the ESCs at neutral, then powers them; destroy_node disarms them.
+        self.pins, self.thrusters = open_thrusters(self.config)
         try:
             self._start()
         except BaseException:
-            self.outputs.close()  # run_node never gets a node to destroy
+            self.pins.close()  # run_node never gets a node to destroy
             raise
 
     def _start(self):
-        """Everything after the outputs open; a failure here closes them again."""
-        self.estop = RemoteEstop(self.outputs, self.config, self.config['estop_cuts_power'])
+        """Everything after the pins open; a failure here closes them again."""
+        self.estop = RemoteEstop(self.thrusters, self.config, self.config['estop_cuts_power'])
         self.last_beat = None
         topics = self.config['topics']
-        if self.config['mosfet_heartbeat'] and getattr(self.outputs, 'mosfet', None):
+        power = self.thrusters.power
+        beat = power.params['heartbeat'] if power is not None else 0
+        if beat:
+            if not HEARTBEAT_RANGE[0] <= beat <= HEARTBEAT_RANGE[1]:
+                raise ValueError(f'power pin {power.name} heartbeat {beat:g} Hz: 0 (steady) or '
+                                 f'{HEARTBEAT_RANGE[0]:g}-{HEARTBEAT_RANGE[1]:g} (the stall check is '
+                                 f'{HEARTBEAT_STALL} s)')
             # Two flips per cycle; a stopped, killed or hung node stops the heartbeat.
-            self.create_timer(0.5 / self.config['mosfet_heartbeat'], self.heartbeat)
+            self.create_timer(0.5 / beat, self.heartbeat)
         # Operator e-stop: the same latched cut, cause 'operator'.
         self.create_service(Trigger, '~/estop', self.estop_service)
         self.create_service(Trigger, '~/clear', self.clear_service)
@@ -105,24 +114,24 @@ class ThrusterPWMNode(Node):
         if topics.get('single'):
             self.create_subscription(Float32MultiArray, topics['single'], self.single_callback, 10)
             self.create_subscription(String, topics['mux_state'], self.mux_callback, STATUS_QOS)
-        if self.config['output_backend'] != 'topic':
-            # The topic backend publishes pwm_topic itself; pins publish their readback there.
-            self.readback_pub = self.create_publisher(UInt16MultiArray, self.config['pwm_topic'], 10)
-            self.create_timer(1.0 / READBACK_HZ, self.publish_readback)
+        self.readback_pub = self.create_publisher(UInt16MultiArray, self.config['pwm_topic'], 10)
+        self.create_timer(1.0 / READBACK_HZ, self.publish_readback)
+        self.pin_state = pins_ros.attach(self, self.pins)
         self.add_pre_set_parameters_callback(self.follow_correction)
         self.add_on_set_parameters_callback(self.check_parameters)
         self.add_post_set_parameters_callback(self.commit_parameters)
         self.create_timer(0.1, self.watchdog_callback)
+        pin_map = self.pins.map
         self.get_logger().info(
-            f"thruster control ready ({self.config['output_backend']} outputs, channel_map "
-            f"{self.config['channel_map']} from {self.map_source}, "
-            f"vessel thrusters: {self.profile or 'none'})")
+            f"thruster control ready (group {self.thrusters.name}: "
+            + ', '.join(f'{m.name} {m.spec.at}' for m in self.thrusters.members)
+            + (f', power {power.name} {power.spec.at}' if power is not None else ', no power pin')
+            + f"; {pin_map.file})")
 
     def apply(self, config):
         if isinstance(config['command_timeout'], bool):
             raise ValueError('command_timeout must be numeric, not bool')
         self.command_timeout = float(config['command_timeout'])
-        self.channel_map = validate_channel_map(config['channel_map'])
         self.mixer = validate_mixer(config['thruster_matrix'])
         self.decoupling = validate_decoupling(config['decoupling'])
         self.decoupling_negative = validate_decoupling(config['decoupling_negative'])
@@ -170,33 +179,32 @@ class ThrusterPWMNode(Node):
         return validate_config(dict(self.config, **changes))
 
     def publish_status(self):
-        """Latched ~/status: what the driver runs (MOSFET, e-stop, config hash, live C)."""
-        mosfet = getattr(self.outputs, 'mosfet', None)
-        state = ('none' if mosfet is None else
-                 'on' if mosfet.request is not None and mosfet.enabled else 'off')
+        """Latched ~/status: what the driver runs (power, e-stop, config hash, pins, live C)."""
+        group = self.thrusters
         self.status_pub.publish(String(data=json.dumps({
-            'session': self.session, 'mosfet': state, 'estop': self.estop.state(),
+            'session': self.session, 'power': power_state(group), 'estop': self.estop.state(),
             'config_sha': config_sha(self.config),  # the snapshot, -p and live sets included
-            'outputs': {key: self.config[key] for key in OUTPUT_KEYS},
+            'pins': {'group': group.name, 'file': str(self.pins.map.file),
+                     **{m.name: m.spec.at for m in group.members},
+                     **({group.power.name: group.power.spec.at} if group.power is not None else {})},
             'live': {key: list(self.config[key]) if isinstance(self.config[key], (list, tuple))
                      else self.config[key] for key in PARAMETER_KEYS}})))
 
     def cmd_vel_callback(self, message):
-        # Twist effort -> per-thruster effort -> pulse widths -> physical outputs.
+        # Twist effort -> per-thruster effort -> the ESC pins (each makes its own pulse).
         values = twist_values(message)
         if not all(math.isfinite(value) for value in values):
             # A NaN or inf must not crash the node (and with it RC): go neutral.
-            self.outputs.neutral()
+            self.thrusters.safe()
             self.get_logger().warning('non-finite cmd_vel; thrusters neutral',
                                       throttle_duration_sec=1.0)
             return
         age = None if self.single_time is None else time.monotonic() - self.single_time
         if self.single is not None and single_allowed(values, self.mux_state, age):
-            self.drive(single_pulses(self.single[0], self.single[1], self.channel_map, self.reversed))
+            self.drive(single_efforts(self.single[0], self.single[1], self.reversed))
             return
-        self.drive(thruster_pulses(values, self.mixer, self.channel_map,
-                                   self.reversed, self.decoupling, self.decoupling_negative,
-                                   self.reverse_ratio))
+        self.drive(thruster_efforts(values, self.mixer, self.reversed, self.decoupling,
+                                    self.decoupling_negative, self.reverse_ratio))
 
     def single_callback(self, message):
         """[index, effort]: run one thruster alone (checked again on every applied command)."""
@@ -214,7 +222,7 @@ class ThrusterPWMNode(Node):
         self.mux_state = state if isinstance(state, dict) else None
 
     def rc_callback(self, message):
-        """Remote e-stop: the stop-channel edge cuts the MOSFET and latches until ~/clear."""
+        """Remote e-stop: the stop-channel edge cuts the power pin and latches until ~/clear."""
         self.estop_step(self.estop.rc, message.channels)
 
     def estop_step(self, step, *args):
@@ -232,9 +240,7 @@ class ThrusterPWMNode(Node):
     def estop_service(self, _request, response):
         """Cut and latch now; success means ESC power is off (an earlier cut keeps its cause)."""
         self.estop_step(self.estop.trip, 'operator')
-        mosfet = getattr(self.outputs, 'mosfet', None)
-        powered = mosfet is not None and mosfet.request is not None and mosfet.enabled
-        response.success = self.estop.latched and not powered
+        response.success = self.estop.latched and not power_on(self.thrusters)
         response.message = (f'latched ({self.estop.cause})' if response.success else
                             'cut failed: ESC power may still be on')
         return response
@@ -261,19 +267,21 @@ class ThrusterPWMNode(Node):
         if self.last_beat is not None and now - self.last_beat > HEARTBEAT_STALL:
             self.estop_step(self.estop.trip, 'stall')
         self.last_beat = now
-        self.outputs.mosfet.beat()
+        self.thrusters.power.beat()
 
-    def drive(self, pulses):
+    def drive(self, efforts):
         if self.estop.latched:
             return  # cut and neutral until ~/clear
-        self.outputs.set_pulse_widths(pulses)
+        self.thrusters.effort(efforts)
         self.last_command_time = time.monotonic()
         self.timed_out = False
+        self.publish_readback()
+        self.pin_state.publish()
 
     def publish_readback(self):
-        """pwm_topic: the pulses the pins hold now, read back from them."""
+        """pwm_topic: the pulses the pins hold now, read back from them (FL, FR, RR, RL)."""
         try:
-            pulses = [int(pulse) for pulse in self.outputs.readback()]
+            pulses = [int(pulse) for pulse in self.thrusters.read()]
         except Exception as failure:  # an unreadable pin must not stop the driver
             self.get_logger().warning(f'pwm readback failed: {failure}', throttle_duration_sec=5.0)
             return
@@ -284,18 +292,16 @@ class ThrusterPWMNode(Node):
         # Fail neutral when the command stream stops (crashed teleop, lost link).
         if (not self.timed_out and time.monotonic() - self.last_command_time >
                 self.command_timeout):
-            self.outputs.neutral()
+            self.thrusters.safe()
             self.timed_out = True
             self.get_logger().warning('commands timed out; thrusters neutral')
 
     def retry_cut(self):
-        """Latched but the MOSFET write failed, so the line still powers the ESCs: retry."""
-        mosfet = getattr(self.outputs, 'mosfet', None)
-        if not (self.estop.latched and mosfet is not None and mosfet.request is not None
-                and mosfet.enabled):
+        """Latched but the power write failed, so the pin still powers the ESCs: retry."""
+        if not (self.estop.latched and power_on(self.thrusters)):
             return
         try:
-            mosfet.set_enabled(False)
+            self.thrusters.power.write(False)
         except Exception as error:
             self.get_logger().error(f'e-stop cut retry failed: {error}',
                                     throttle_duration_sec=1.0)
@@ -304,7 +310,7 @@ class ThrusterPWMNode(Node):
         self.publish_status()
 
     def destroy_node(self):
-        # A second Ctrl+C or a SIGTERM must not cut the MOSFET-off and neutral writes short.
+        # A second Ctrl+C or a SIGTERM must not cut the power-off and neutral writes short.
         previous = {}
         for signum in (signal.SIGINT, signal.SIGTERM):
             try:
@@ -312,7 +318,7 @@ class ThrusterPWMNode(Node):
             except ValueError:  # not the main thread: nothing to ignore there
                 pass
         try:
-            self.outputs.close()
+            self.pins.close()
         finally:
             try:
                 super().destroy_node()
@@ -322,7 +328,7 @@ class ThrusterPWMNode(Node):
 
 
 def stop_on_sigterm(_signum, _frame):
-    """SIGTERM runs the same shutdown as Ctrl+C (destroy_node: MOSFET off, neutral).
+    """SIGTERM runs the same shutdown as Ctrl+C (destroy_node: power off, neutral).
 
     A repeat is ignored so it cannot interrupt that cleanup; SIGKILL still can.
     """

@@ -11,7 +11,6 @@ import math
 import os
 from pathlib import Path
 import tempfile
-import re
 
 import yaml
 
@@ -27,7 +26,7 @@ from mhseals_hardware.thruster_mixer import (
 # Renamed settings: an operator file still naming the old key loads it as the new one with a
 # deprecation warning (an operator file on the boat may predate the rename); naming both refuses.
 # The next write of the file (update_config) migrates it to the new name.
-RENAMED = {'mosfet_heartbeat_hz': 'mosfet_heartbeat'}
+RENAMED = {}
 # Settings moved to another section, (section, key): (section, key); read and migrated like RENAMED.
 MOVED = {('controller', 'odom_topic'): ('topics', 'odom'),
          ('controller', 'obstacle_topic'): ('topics', 'obstacle')}
@@ -37,12 +36,15 @@ MOVED = {('controller', 'odom_topic'): ('topics', 'odom'),
 OBSOLETE = {'controller': ('input_topic', 'output_topic', 'mux_state_topic', 'command_timeout'),
             'command_mux': ('cmd_timeout', 'state_file')}
 OBSOLETE_TOP = ('estop_on_rc_loss',)  # top-level keys dropped the same way
+# Moved to the robot's pin map (the vessel profile's pins.yaml, `astro tether`): which pins the thrusters are,
+# the ESC power switch and its heartbeat. An older operator file (a full snapshot) still names them: dropped with
+# one warning, except a setting the pin map must now hold (a heartbeat), which refuses so it is never lost.
+PIN_MAP_KEYS = ('output_backend', 'pwm_chips', 'pwm_channels', 'frequency', 'mosfet_chip', 'mosfet_line',
+                'mosfet_active_high')
+PIN_MAP_HEARTBEAT = ('mosfet_heartbeat', 'mosfet_heartbeat_hz')
+CANONICAL = [1, 2, 3, 4]   # channel_map's one value now: the thruster group's own order is the wiring
 SECTIONS = ('controller', 'command_mux', 'topics')  # mappings an operator file sets key by key
-# Board addresses: default.yaml's, or the vessel profile's thrusters: (a per-boat fact, which
-# odroid_access installs for the boot service). An operator file may repeat them (a full saved config
-# holds every key) but not change them.
-BOARD = ('pwm_chips', 'pwm_channels', 'mosfet_chip', 'mosfet_line', 'mosfet_active_high')
-WIRING = ('channel_map', 'reversed') + BOARD    # the keys a vessel profile's thrusters: may set
+WIRING = ('channel_map', 'reversed')    # the keys a vessel profile's thrusters: may set
 log = logging.getLogger(__name__)
 
 
@@ -56,8 +58,13 @@ def validate_config(config):
     """Reject a config that could drive the wrong pins or produce unsafe output."""
     config['controller'] = controller_section(config['controller'])
     topics_section(config['topics'])
-    # Thruster layout.
-    validate_channel_map(config['channel_map'])
+    # Thruster layout. Which pin drives which thruster is the pin map's thruster group, in FL, FR, RR, RL order.
+    if list(validate_channel_map(config['channel_map'])) != CANONICAL:
+        raise ValueError(f'channel_map {list(config["channel_map"])}: the thruster wiring is the pin map now '
+                         f'(the group\'s pins in FL, FR, RR, RL order; astro tether); only {CANONICAL} is accepted '
+                         'here, so remove channel_map from this file')
+    if not isinstance(config['group'], str) or not config['group']:
+        raise ValueError('group must name the pin map group of the thrusters')
     validate_reversed(config['reversed'])
     validate_mixer(config['thruster_matrix'])
     validate_decoupling(config['decoupling'])
@@ -124,37 +131,11 @@ def validate_config(config):
             axis not in bias or type(bias[axis]) not in (int, float) or
             not math.isfinite(bias[axis]) for axis in ('surge', 'sway', 'yaw'))):
         raise ValueError('characterization.mechanical_bias must contain finite surge, sway, yaw values')
-    # PWM outputs and the MOSFET enable line.
-    if config['output_backend'] not in ('odroid', 'topic'):
-        raise ValueError('output_backend must be odroid or topic')
+    # The readback topic and the power cut.
     if not isinstance(config['pwm_topic'], str) or not config['pwm_topic'].startswith('/'):
         raise ValueError('pwm_topic must be an absolute ROS topic')
-    if not isinstance(config['pwm_chips'], (list, tuple)) or len(config['pwm_chips']) != 4 or not all(
-            isinstance(p, str) and p.startswith('/sys/')
-            for p in config['pwm_chips']):
-        raise ValueError('pwm_chips must contain four absolute /sys paths')
-    if len(set(config['pwm_chips'])) != 4:
-        raise ValueError('PWM chip paths must be distinct')
-    if not isinstance(config['pwm_channels'], (list, tuple)) or len(config['pwm_channels']) != 4 or any(
-            type(n) is not int or n < 0 for n in config['pwm_channels']):
-        raise ValueError('pwm_channels must contain four nonnegative integers')
-    # Restarting PWM at another frequency can look like throttle to the ESCs.
-    if config['frequency'] != 50:
-        raise ValueError('ESC frequency must be 50 Hz')
-    if type(config['mosfet_line']) is not int or config['mosfet_line'] < 0:
-        raise ValueError('mosfet_line must be a nonnegative integer')
-    if type(config['mosfet_active_high']) is not bool:
-        raise ValueError('mosfet_active_high must be a boolean')
     if type(config['estop_cuts_power']) is not bool:
         raise ValueError('estop_cuts_power must be a boolean')
-    # Under 10 Hz a flip is more than the driver's 0.15 s stall threshold away.
-    beat = config['mosfet_heartbeat']
-    if type(beat) not in (int, float) or not math.isfinite(beat) or not (
-            beat == 0 or 10 <= beat <= 100):
-        raise ValueError('mosfet_heartbeat must be 0 (off) or within [10, 100]')
-    if not isinstance(config['mosfet_chip'], str) or not re.fullmatch(
-            r'(?:/dev/gpiochip\d+|gpio\d+)', config['mosfet_chip']):
-        raise ValueError('mosfet_chip must be a bank label (gpio3) or /dev/gpiochipN')
     # Watchdog and keyboard deadman timings.
     for key in ('command_timeout', 'manual_repeat_timeout', 'manual_initial_timeout'):
         if type(config[key]) not in (int, float) or not math.isfinite(config[key]) or not 0 < config[key] <= 2:
@@ -183,18 +164,18 @@ def load_config(path=None):
 
 
 def load_layers(path=None):
-    """``(config, channel_map source, vessel dir or None)`` from load_config's one read of each layer.
+    """``(config, reversed source, vessel dir or None)`` from load_config's one read of each layer.
 
-    The source is the layer that supplied channel_map: the operator file, the
-    vessel, or defaults; the driver's ready line names it and the vessel dir.
+    The source is the layer that supplied ``reversed`` (the one wiring key left here; the pins are
+    the pin map's): the operator file, the vessel, or defaults; ``mix`` prints it.
     """
     selected = config_path(path)
     if not selected.exists() and (path or os.environ.get('MHSEALS_HARDWARE_CONFIG')):
         raise FileNotFoundError(selected)
     overrides, wiring = _read_overrides(selected), vessel.section('thrusters')
     profile = vessel.directory() if wiring else None
-    source = (str(selected) if 'channel_map' in overrides
-              else f'vessel {profile}' if 'channel_map' in wiring else 'defaults')
+    source = (str(selected) if 'reversed' in overrides
+              else f'vessel {profile}' if 'reversed' in wiring else 'defaults')
     return _layered(overrides, wiring), source, profile
 
 
@@ -203,8 +184,7 @@ def _layered(overrides, wiring=None):
     wiring = vessel.section('thrusters') if wiring is None else wiring
     extra = sorted(set(wiring) - set(WIRING))
     if extra:
-        raise ValueError(f'vessel profile thrusters: takes {", ".join(WIRING)}, not {extra}')
-    board_unchanged(overrides, wiring)
+        raise ValueError(f'vessel profile thrusters: takes {", ".join(WIRING)}, not {extra} (pins: pins.yaml)')
     return _merge_overrides({**copy.deepcopy(wiring), **overrides})
 
 
@@ -342,6 +322,17 @@ def _read_overrides(path):
             gone += [f'{section}.{key}' for key in keys if key in values]
             overrides[section] = {k: v for k, v in values.items() if k not in keys}
     gone += [key for key in OBSOLETE_TOP if overrides.pop(key, None) is not None]
+    for key in PIN_MAP_HEARTBEAT:
+        if overrides.get(key):
+            raise ValueError(f'{path}: {key} {overrides[key]} moved to the pin map: set heartbeat: '
+                             f'{overrides[key]} on the thruster group\'s power pin (astro tether set), then '
+                             f'remove {key} here')
+    moved = [key for key in PIN_MAP_KEYS + PIN_MAP_HEARTBEAT if key in overrides]
+    for key in moved:
+        overrides.pop(key)
+    if moved:
+        log.warning('%s: %s moved to the pin map (astro tether); ignored here (the next write drops them)',
+                    path, ', '.join(moved))
     if gone:
         log.warning('%s: %s no longer exist; ignored (the next write drops them)', path,
                     ', '.join(gone))
@@ -390,18 +381,6 @@ def plain(value):
     return list(value) if isinstance(value, (tuple, array.array)) else value
 
 
-def board_unchanged(config, wiring=None):
-    """Refuse a BOARD value that differs from default.yaml < the vessel profile's thrusters:
-    (``wiring``, read when None); equal values (a full snapshot) pass."""
-    wiring = vessel.section('thrusters') if wiring is None else wiring
-    board = dict(load_defaults(), **wiring)
-    moved = [key for key in BOARD if key in config and plain(config[key]) != plain(board[key])]
-    if moved:
-        raise ValueError(f'board address {", ".join(moved)}: set it in the vessel profile thrusters: '
-                         '(thrusters config) and re-run odroid_access on the ODROID host')
-    return config
-
-
 def _merge_overrides(overrides):
     defaults = load_defaults()
     unknown = set(overrides) - set(defaults)
@@ -438,7 +417,7 @@ def _follows(negative, decoupling):
 
 def save_config(config, path=None):
     """Atomically persist validated settings; never partially replace a file."""
-    validate_config(board_unchanged(config))
+    validate_config(config)
     target = config_path(path)
     normalized = {key: plain(value) for key, value in config.items()}
     if _follows(normalized.get('decoupling_negative'), normalized['decoupling']):
@@ -532,12 +511,12 @@ def configure_args(parser, args=None):
     """Apply shared defaults before parsing explicit CLI overrides.
 
     Precedence is shipped defaults, then the hardware YAML, then CLI flags whose
-    names match config keys (for example --pwm-chips sets pwm_chips). The merged
+    names match config keys (for example --command-timeout sets command_timeout). The merged
     result is validated and returned as ``parsed.hardware_config``.
     """
     parser.add_argument('--config', help='hardware YAML (or MHSEALS_HARDWARE_CONFIG)')
     parser.add_argument('--save-config', action='store_true',
-                        help='persist the non-board overrides given before opening hardware')
+                        help='persist the overrides given before opening hardware')
     preliminary, _ = parser.parse_known_args(args)
     config = load_config(preliminary.config)
     parser.set_defaults(**config)
@@ -550,7 +529,7 @@ def configure_args(parser, args=None):
                 changes[key] = plain(value)
             config[key] = value
     validate_config(config)
-    if parsed.save_config and changes:   # board addresses refuse; nothing given writes nothing
+    if parsed.save_config and changes:   # nothing given writes nothing
         update_config(changes, parsed.config)  # only the flags given, not every default
     parsed.hardware_config = config
     return parsed

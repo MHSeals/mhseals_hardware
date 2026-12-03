@@ -4,7 +4,7 @@
     ros2 run mhseals_hardware mix --live [--config FILE]
 
 Layers as in docs/CONTROL.md: L3 decoupling (C or C- per axis), L2 geometry mix (M rows, thrust
-sum, desaturation), L1 thruster law (e|e|, reverse ratio), L0 PWM (reversed, pulse, channel map).
+sum, desaturation), L1 thruster law (e|e|, reverse ratio), L0 PWM (reversed, pulse per thruster).
 --live follows topics.applied (the mux output the driver mixes) and reprints on each change.
 The config is loaded like the driver's (default.yaml < vessel thrusters: < FILE); a value set
 live with ros2 param set on the driver is not seen here until it is applied to the file.
@@ -28,7 +28,7 @@ def _matrix(flat):
 def render(command, config):
     """The stages of ``command`` under ``config`` as plain text lines."""
     negative = config.get('decoupling_negative') or config['decoupling']
-    stages = mix_stages(command, _matrix(config['thruster_matrix']), config['channel_map'],
+    stages = mix_stages(command, _matrix(config['thruster_matrix']), (1, 2, 3, 4),
                         config['reversed'], _matrix(config['decoupling']), _matrix(negative),
                         config['reverse_thrust_ratio'])
     ratio = config['reverse_thrust_ratio']
@@ -51,13 +51,12 @@ def render(command, config):
         lines.append(f'  {name.upper():<4}{_row(row, 6)}    {_row(per_axis)} {thrust:+8.3f} {raw:+7.3f}')
     lines += [f'  desaturation: peak |e| {stages["peak"]:.3f} -> every e_i / {stages["peak"]:.3f}',
               '',
-              'L0 PWM  reversed flips e; pulse = clip(1500 + 400 e, 1100, 1900); channel_map routes',
-              '  thr   e_i     reversed  e_out   pulse  -> output']
-    for name, effort, flip, out, pulse, channel in zip(
-            POSITIONS, stages['effort'], config['reversed'], stages['flipped'], stages['pulses'],
-            config['channel_map']):
-        lines.append(f'  {name.upper():<4}{effort:+7.3f}   {str(flip):<8}{out:+7.3f}   {pulse:>5}  -> {channel}')
-    lines.append('outputs 1-4 (us): ' + ' '.join(str(pulse) for pulse in stages['outputs']))
+              'L0 PWM  reversed flips e; pulse = clip(1500 + 400 e, 1100, 1900) (the pin map\'s ESC defaults)',
+              '  thr   e_i     reversed  e_out   pulse']
+    for name, effort, flip, out, pulse in zip(
+            POSITIONS, stages['effort'], config['reversed'], stages['flipped'], stages['pulses']):
+        lines.append(f'  {name.upper():<4}{effort:+7.3f}   {str(flip):<8}{out:+7.3f}   {pulse:>5}')
+    lines.append('FL, FR, RR, RL (us): ' + ' '.join(str(pulse) for pulse in stages['pulses']))
     return lines
 
 
@@ -107,7 +106,7 @@ def main(args=None):
     if parsed.live:
         live(config)
         return 0
-    print('\n'.join([f'config: channel_map from {source}'] + render(tuple(parsed.command), config)))
+    print('\n'.join([f'config: reversed from {source}'] + render(tuple(parsed.command), config)))
     return 0
 
 

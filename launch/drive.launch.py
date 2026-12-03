@@ -1,10 +1,10 @@
 """The thruster stack: driver and command_mux, plus the velocity controller with controller:=true.
 
-    ros2 launch mhseals_hardware drive.launch.py [output_backend:=topic] [use_sim_time:=true]
-        [controller:=true] [config_file:=PATH]
+    ros2 launch mhseals_hardware drive.launch.py [use_sim_time:=true] [controller:=true] [config_file:=PATH]
 
-Every node reads its topics from the config (topics:), so nothing is remapped here.
-output_backend empty (the default) keeps the config's value.
+Every node reads its topics from the config (topics:), so nothing is remapped here. The thruster pins, real
+or a simulator's virtual board, are the vessel profile's pin map (astro tether); output_backend is gone and
+refuses, so an old command line never drives pins it did not mean to.
 """
 
 from launch import LaunchDescription
@@ -18,9 +18,10 @@ def nodes(context):
     arg = lambda name: context.launch_configurations[name]  # noqa: E731
     common = {'config_file': arg('config_file'),
               'use_sim_time': arg('use_sim_time').lower() == 'true'}
-    driver = dict(common)
     if arg('output_backend'):
-        driver['output_backend'] = arg('output_backend')
+        raise RuntimeError(f"output_backend:={arg('output_backend')} is gone: the vessel profile's pin map "
+                           'decides (the sim profile puts the thrusters on a virtual board); drop the argument')
+    driver = dict(common)
     # The driver first, so it holds neutral before any command reaches it.
     started = [Node(package=PACKAGE, executable='thruster_pwm_node', output='screen',
                     parameters=[driver])]
@@ -35,7 +36,7 @@ def nodes(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('output_backend', default_value='',
-                              description='odroid or topic; empty keeps the config value'),
+                              description='gone (refuses): the pin map decides real or virtual pins'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('controller', default_value='false',
                               description='true also starts calibrated_velocity_controller '
