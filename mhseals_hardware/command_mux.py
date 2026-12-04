@@ -17,7 +17,7 @@ Another schema or a missing input is unknown, and unknown fails safe: a reset co
 
 The node reads the ``command_mux`` section of its config, plus the top-level
 ``command_timeout`` the driver and the controller also read, once (``-p`` overrides win) and
-never watches the YAML. Only ``rc_scale`` and ``ramp`` change live, through
+never watches the YAML. Only ``rc_scale``, ``ramp`` and ``auto_trim`` change live, through
 SetParameters: validated, then applied at once. Every other edit applies at the next start.
 """
 
@@ -40,7 +40,7 @@ STATE_QOS = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
 
 
-LIVE_PARAMETERS = ('rc_scale', 'ramp')
+LIVE_PARAMETERS = ('rc_scale', 'ramp', 'auto_trim')
 # Declared so a -p override wins, but fixed while running: the driver and controller share it.
 ARM_PARAMETERS = ('config_file', 'command_timeout')
 

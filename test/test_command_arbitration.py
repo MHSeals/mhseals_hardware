@@ -325,3 +325,26 @@ def test_yaml_section_equals_the_former_python_defaults():
     assert (a.rc_max_age, a.command_timeout, a.stick_takeover) == (0.3, 0.5, 200)
     assert (a.stick_time, a.stick_release, a.ramp) == (0.2, 0.5, 1.0)
     assert set(mux_section(load_defaults())) == set(INIT_KEYS)
+
+
+def test_auto_trim_applies_to_the_auto_lane_only():
+    """A measured trim (hydroid's exported effort that cancels the hull's bias) rides on the auto lane: it is what the
+    controller or a characterization tool drives, so a zero effort there means 'hold still', not 'creep'. Manual, rc,
+    hold and idle never get it (a person or a stop owns those)."""
+    a = Arbitration(**section(auto_trim=[0.02, 0.0, -0.05]))
+    a._ramp_pending = False
+    a.update_auto((0.0, 0, 0), 0)
+    assert a.select(0) == ('auto', pytest.approx((0.02, 0.0, -0.05)))
+    a.update_auto((0.5, 0, 0), 0.1)
+    assert a.select(0.1)[1] == pytest.approx((0.52, 0.0, -0.05))
+    a.update_manual((0.4, 0, 0), 0.2)
+    assert a.select(0.2) == ('manual', (0.4, 0, 0))
+    assert a.select(5.0) == ('idle', (0, 0, 0))
+
+
+def test_auto_trim_defaults_to_none_and_is_bounded():
+    assert arbitration().auto_trim == (0.0, 0.0, 0.0)
+    with pytest.raises(ValueError):
+        arbitration(auto_trim=[0.5, 0, 0])            # a 50 % trim is a mechanical fault to fix, not to hide
+    with pytest.raises(ValueError):
+        arbitration(auto_trim=[0.1, 0])

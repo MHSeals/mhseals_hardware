@@ -15,7 +15,7 @@ whoever next means to move the boat moves it at once. Only stops someone chooses
   there; the RC stop channel's falling edge holds until that switch goes back up. A chosen stop
   stops the keyboard too.
 * manual: ``topics.manual`` (keyboard) newer than ``command_timeout``.
-* auto: ``topics.effort`` newer than ``command_timeout``, ramped in from zero over ``ramp``
+* auto: ``topics.effort`` newer than ``command_timeout``, plus ``auto_trim``, ramped in from zero over ``ramp``
   after anything else (a start, idle, a stop, rc or manual).
 """
 
@@ -68,7 +68,7 @@ def stick(pwm, center=RC_CENTER, deadband=100, half_range=500):
 # The tunables a ``command_mux`` section may set (Arbitration.__init__ arguments).
 # ``command_timeout`` is the one top-level watchdog the driver and the controller also read.
 INIT_KEYS = ('mode_ch', 'modes', 'stop_ch', 'rc_scale', 'rc_max_age', 'command_timeout',
-             'stick_takeover', 'stick_time', 'stick_release', 'ramp')
+             'stick_takeover', 'stick_time', 'stick_release', 'ramp', 'auto_trim')
 
 
 def mux_section(config):
@@ -82,7 +82,7 @@ class Arbitration:
     """The state machine behind ``command_mux``."""
 
     def __init__(self, mode_ch, modes, stop_ch, rc_scale, rc_max_age, command_timeout,
-                 stick_takeover, stick_time, stick_release, ramp):
+                 stick_takeover, stick_time, stick_release, ramp, auto_trim=(0.0, 0.0, 0.0)):
         # Every value comes from the command_mux section of default.yaml.
         self.mode_ch, self.modes, self.stop_ch = mode_ch, tuple(modes), stop_ch
         self._check_layout()
@@ -95,6 +95,9 @@ class Arbitration:
         from mhseals_hardware.control_validation import nonnegative
         if len(self.rc_scale) != 3:
             raise ValueError('rc_scale needs three numbers')
+        self.auto_trim = tuple(float(v) for v in auto_trim)
+        if len(self.auto_trim) != 3 or not all(abs(v) <= 0.3 for v in self.auto_trim):
+            raise ValueError('auto_trim needs three efforts (surge, sway, yaw), each within +-0.3')
         for value in self.rc_scale:
             nonnegative(value, 'rc_scale')
         for name in ('rc_max_age', 'command_timeout', 'stick_takeover', 'stick_time',
@@ -281,6 +284,8 @@ class Arbitration:
         if source != 'auto':
             self._ramp_pending = True     # auto always ramps in from zero after anything else
         if source == 'auto':
+            # the measured trim rides on the auto lane only (manual, rc, hold and idle never get it)
+            cmd = tuple(max(-1.0, min(1.0, v + t)) for v, t in zip(cmd, self.auto_trim))
             if self._ramp_pending:
                 self._ramp_start, self._ramp_pending = now, False
             if self._ramp_start is not None and self.ramp > 0:   # ramp <= 0: no ramp
