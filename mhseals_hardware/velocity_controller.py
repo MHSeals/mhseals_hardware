@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import copy
 import math
-import time
 
 from geometry_msgs.msg import Twist, Vector3Stamped
 from nav_msgs.msg import Odometry
@@ -35,7 +34,7 @@ from mhseals_hardware.control_validation import (
 )
 from mhseals_hardware.command_arbitration import mux_input
 from mhseals_hardware.configuration import BrokenState, declared, load_config, moved_parameters, plain
-from mhseals_hardware.ros_util import run_node, twist_from, twist_values
+from mhseals_hardware.ros_util import command_clock, run_node, twist_from, twist_values
 from mhseals_hardware.velocity_law import Plant, VelocityLaw
 
 
@@ -57,6 +56,7 @@ def yaw_of(orientation):
 class VelocityController(Node):
     def __init__(self):
         super().__init__('calibrated_velocity_controller')
+        self.now = command_clock(self)  # command ages: sim time on a sim, else monotonic wall time
         self.declare_parameter('config_file', '')
         value = lambda name: self.get_parameter(name).value  # noqa: E731
         config = moved_parameters(self, load_config(value('config_file') or None))
@@ -75,7 +75,7 @@ class VelocityController(Node):
         self._held = True  # until the mux reports auto: neutral effort, a reset law
         self._manual_held = False  # until the mux reports rc or hold
         self._frame = 'odom'
-        self._last_command = self._last_manual = time.monotonic()
+        self._last_command = self._last_manual = self.now()
         topics = config['topics']
         self._pub = self.create_publisher(Twist, topics['effort'], 10)
         self._manual_pub = self.create_publisher(Twist, topics['manual'], 10)
@@ -121,17 +121,17 @@ class VelocityController(Node):
 
     def _odom(self, message):
         self._frame = message.header.frame_id or self._frame
-        velocity, yaw, now = twist_values(message.twist.twist), yaw_of(message.pose.pose.orientation), time.monotonic()
+        velocity, yaw, now = twist_values(message.twist.twist), yaw_of(message.pose.pose.orientation), self.now()
         for law in (self._law, self._manual_law):
             law.observe(velocity, yaw, now)
 
     def _obstacle(self, message):
         """Nearest obstacle from the hull, base frame; NaN when none is near."""
         for law in (self._law, self._manual_law):
-            law.observe_obstacle((message.vector.x, message.vector.y), time.monotonic())
+            law.observe_obstacle((message.vector.x, message.vector.y), self.now())
 
     def _command(self, message):
-        now = time.monotonic()
+        now = self.now()
         if self._held:
             self._law.reset()  # no stale integral or effort when driving resumes
             self._pub.publish(Twist())
@@ -146,7 +146,7 @@ class VelocityController(Node):
         """A person's wanted body velocity, onto the manual lane. Zero holds still (the drift observer and
         PI keep the boat where it is) for as long as it keeps coming; when it stops, the lane goes stale and
         the mux falls through, as with the effort keyboard."""
-        now = time.monotonic()
+        now = self.now()
         self._last_manual = now
         if self._manual_held:
             self._manual_law.reset()
@@ -181,9 +181,9 @@ class VelocityController(Node):
 
     def _watchdog(self):
         timeout = float(self.get_parameter('command_timeout').value)
-        if time.monotonic() - self._last_manual > timeout:
+        if self.now() - self._last_manual > timeout:
             self._manual_law.reset()  # the keys stopped: the next press starts from rest
-        if time.monotonic() - self._last_command <= timeout:
+        if self.now() - self._last_command <= timeout:
             return
         # The mux goes idle on its own; match it so the drift estimate keeps learning from
         # zero effort. Publishing here would keep the auto lane fresh, so the mux never idles.

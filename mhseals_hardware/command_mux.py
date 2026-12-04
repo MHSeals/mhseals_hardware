@@ -34,7 +34,7 @@ from std_msgs.msg import String
 
 from mhseals_hardware.command_arbitration import Arbitration, INIT_KEYS, MUX_SCHEMA, mux_section
 from mhseals_hardware.configuration import BrokenState, declared, load_config, plain
-from mhseals_hardware.ros_util import run_node, twist_from, twist_values
+from mhseals_hardware.ros_util import command_clock, run_node, twist_from, twist_values
 
 STATE_QOS = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
@@ -72,6 +72,7 @@ class CommandMux(Node):
 
     def __init__(self):
         super().__init__('command_mux')
+        self.now = command_clock(self)  # command ages: sim time on a sim, else monotonic wall time
         self.declare_parameter('config_file', '')
         # The mux takes only the command_mux and topics sections.
         config = load_config(self.get_parameter('config_file').value or None)
@@ -134,18 +135,18 @@ class CommandMux(Node):
             self.get_logger().error(
                 f"another publisher on {self.topics['applied']}: holding at zero" if other
                 else 'duplicate publisher gone: resuming')
-            self.arbitration.set_duplicate(other, time.monotonic())
+            self.arbitration.set_duplicate(other, self.now())
 
     def forward(self):
         """Publish the winning command now; also the 25 Hz keepalive."""
-        now = time.monotonic()
+        now = self.now()
         _, cmd = self.arbitration.select(now)
         self.applied.publish(twist_from(cmd))
         self.publish_state()
 
     def publish_state(self, force=False):
         """Publish ``topics.mux_state`` when it changed, or always with ``force``."""
-        state = self.arbitration.state(time.monotonic(), time.time_ns(),
+        state = self.arbitration.state(self.now(), time.time_ns(),
                                        self._pipeline_ms)
         state['configuration'] = {
             'effective': {key: getattr(self.arbitration, key) for key in INIT_KEYS}}
@@ -159,19 +160,19 @@ class CommandMux(Node):
 
     def _rc(self, message):
         start = time.perf_counter()
-        self.arbitration.update_rc(list(message.channels), time.monotonic())
-        _, cmd = self.arbitration.select(time.monotonic())
+        self.arbitration.update_rc(list(message.channels), self.now())
+        _, cmd = self.arbitration.select(self.now())
         self.applied.publish(twist_from(cmd))
         # Receipt to applied publish, measured here; reported with the next state.
         self._pipeline_ms = round((time.perf_counter() - start) * 1e3, 3)
         self.publish_state()
 
     def _manual(self, message):
-        self.arbitration.update_manual(twist_values(message), time.monotonic())
+        self.arbitration.update_manual(twist_values(message), self.now())
         self.forward()
 
     def _auto(self, message):
-        self.arbitration.update_auto(twist_values(message), time.monotonic())
+        self.arbitration.update_auto(twist_values(message), self.now())
 
 
 def main(args=None):

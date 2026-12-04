@@ -1,5 +1,7 @@
 """ROS helpers shared by the hardware nodes."""
 
+import time
+
 from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.signals import SignalHandlerOptions
@@ -18,6 +20,16 @@ def twist_from(command):
 def twist_values(twist):
     """Return the (surge, sway, yaw) components of a Twist."""
     return (twist.linear.x, twist.linear.y, twist.angular.z)
+
+
+def command_clock(node):
+    """The clock command ages and ``command_timeout`` run on: the node's clock on sim time, so a sim
+    running slower than real time (or paused) never times a live command stream out; otherwise
+    monotonic wall time, so a stop on the boat never depends on a ROS clock. Seconds."""
+    if node.get_parameter('use_sim_time').value:
+        clock = node.get_clock()
+        return lambda: clock.now().nanoseconds * 1e-9
+    return time.monotonic
 
 
 def run_node(node_factory, args=None):

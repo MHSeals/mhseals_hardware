@@ -3,6 +3,7 @@ mux says auto; a person's velocity on topics.manual_velocity drives the manual l
 hold. Needs rclpy (the dev container); skipped without it."""
 
 import json
+import os
 import time
 
 import pytest
@@ -28,6 +29,9 @@ controller: {drift_limit: 0.3, feedback: false}
 def lanes(tmp_path, monkeypatch):
     (tmp_path / 'hardware.yaml').write_text(HARDWARE)
     monkeypatch.setenv('MHSEALS_HARDWARE_CONFIG', str(tmp_path / 'hardware.yaml'))
+    # a domain of its own: a drive stack running on this machine must not answer the probe
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(150 + os.getpid() % 80))
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     rclpy.init()
     from mhseals_hardware.configuration import load_config
     from mhseals_hardware.velocity_controller import STATE_QOS, VelocityController

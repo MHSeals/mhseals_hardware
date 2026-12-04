@@ -45,7 +45,7 @@ from mhseals_hardware.configuration import (
 )
 from mhseals_hardware.estop import RemoteEstop
 from mhseals_hardware.outputs import open_thrusters, power_on, power_state
-from mhseals_hardware.ros_util import run_node, twist_values
+from mhseals_hardware.ros_util import command_clock, run_node, twist_values
 from mhseals_hardware.thruster_mixer import (
     single_allowed, single_efforts, thruster_efforts, validate_decoupling, validate_mixer,
     validate_reverse_ratio, validate_reversed,
@@ -101,7 +101,8 @@ class ThrusterPWMNode(Node):
         # Operator e-stop: the same latched cut, cause 'operator'.
         self.create_service(Trigger, '~/estop', self.estop_service)
         self.create_service(Trigger, '~/clear', self.clear_service)
-        self.last_command_time = time.monotonic()
+        self.now = command_clock(self)    # command ages; the e-stop and heartbeat stay on wall time
+        self.last_command_time = self.now()
         self.timed_out = False
         self.publish_status()
         if self.estop.enabled:
@@ -199,7 +200,7 @@ class ThrusterPWMNode(Node):
             self.get_logger().warning('non-finite cmd_vel; thrusters neutral',
                                       throttle_duration_sec=1.0)
             return
-        age = None if self.single_time is None else time.monotonic() - self.single_time
+        age = None if self.single_time is None else self.now() - self.single_time
         if self.single is not None and single_allowed(values, self.mux_state, age):
             self.drive(single_efforts(self.single[0], self.single[1], self.reversed))
             return
@@ -210,7 +211,7 @@ class ThrusterPWMNode(Node):
         """[index, effort]: run one thruster alone (checked again on every applied command)."""
         data = list(message.data)
         if len(data) == 2 and all(math.isfinite(v) for v in data) and 0 <= data[0] < 4:
-            self.single, self.single_time = (int(data[0]), float(data[1])), time.monotonic()
+            self.single, self.single_time = (int(data[0]), float(data[1])), self.now()
         else:
             self.single = None
 
@@ -273,7 +274,7 @@ class ThrusterPWMNode(Node):
         if self.estop.latched:
             return  # cut and neutral until ~/clear
         self.thrusters.effort(efforts)
-        self.last_command_time = time.monotonic()
+        self.last_command_time = self.now()
         self.timed_out = False
         self.publish_readback()
         self.pin_state.publish()
@@ -290,7 +291,7 @@ class ThrusterPWMNode(Node):
     def watchdog_callback(self):
         self.retry_cut()
         # Fail neutral when the command stream stops (crashed teleop, lost link).
-        if (not self.timed_out and time.monotonic() - self.last_command_time >
+        if (not self.timed_out and self.now() - self.last_command_time >
                 self.command_timeout):
             self.thrusters.safe()
             self.timed_out = True
