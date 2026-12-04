@@ -8,14 +8,14 @@ commands:
     level: core
     host: boat_computer
     run: ros2 launch mhseals_hardware drive.launch.py
-    summary: Start the program that turns drive commands into thruster power, so the boat can be driven by the remote, the keyboard or autonomy.
+    summary: Start the program that turns drive commands into thruster power, so the boat can be driven by the remote, autonomy or hydroid (characterization, keyboard driving included).
     notes: astro up drive starts it for you (mhseals_nav's drive layer, after localization), so you rarely run this by hand. The remote always takes over, and Ctrl-C stops the thrusters at neutral.
     details: >-
       Launches thruster_pwm_node and command_mux, plus calibrated_velocity_controller with controller:=true.
-      Effort on topics.effort drives through the mux; RC and the keyboard lane take over.
+      Effort on topics.effort drives through the mux; RC and the manual lane (topics.manual, any teleop) take over.
     params:
       - {name: use_sim_time, type: bool, default: auto, description: 'Follow the simulator''s clock instead of the real one; auto is on for a simulator robot (MHSEALS_SIM=true), else off.'}
-      - {name: controller, type: bool, default: false, description: 'Also start the speed controller, which lets autonomy ask for speeds in m/s (needs the speed tests done).'}
+      - {name: controller, type: bool, default: false, description: 'Also start the speed controller, which lets autonomy ask for speeds in m/s (needs a hydroid characterization applied: astro hydroid run, then astro apply).'}
       - {name: config_file, type: path, default: auto, description: 'The thruster settings file to drive with, e.g. ~/.config/mhseals/hardware.yaml; auto is the one in use.'}
     examples:
       - ros2 launch mhseals_hardware drive.launch.py
@@ -36,23 +36,6 @@ commands:
     summary: Turn the thrusters back on after an emergency stop; they wake up at rest, not moving.
     notes: It refuses while the remote's stop switch is still down - flip it up first.
     details: Clears the latched e-stop (and a heartbeat stall); the ESCs power up at neutral.
-
-  - name: keyboard
-    level: core
-    interactive: true
-    host: boat_computer
-    needs: [drive]
-    run: ros2 run mhseals_hardware keyboard
-    summary: Drive the boat from the keyboard (WASD or arrows), for the dock or a pool; it stops the moment you let go.
-    notes: Space stops, X quits, and the remote still takes over. Secure the boat and keep hands clear of the propellers.
-      T shows the center-of-mass trim (hidden by default); J/L and I/K then move it (port/starboard, fwd/aft), C centres it; quitting prints the astro apply that keeps it.
-    details: Deadman driving on the manual lane (topics.manual); astro starts the drive stack first when it is down.
-    params:
-      - {name: --speed, type: float, choices: [0.1, 0.2, 0.3, 0.5, 0.75, 1.0], description: 'How much power to start with, from 0 to 1 (keys change it), e.g. 0.3 for gentle.'}
-      - {name: --dry-run, type: bool, description: 'Try the keys only; the boat gets no command at all.'}
-      - {name: --config, type: path, default: auto, description: 'The thruster settings file to read speed limits from, e.g. ~/.config/mhseals/hardware.yaml; auto is the one in use.'}
-    examples:
-      - ros2 run mhseals_hardware keyboard --speed 0.3
 
   - name: thrusters
     level: core

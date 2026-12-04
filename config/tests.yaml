@@ -1,13 +1,13 @@
 # The boat tests `astro test` runs (astro_dock tools/astro/engine reads this file through the vessel profile's
 # astro.tests). Each test fixes one layer of the control model (docs/CONTROL.md), writes one result and prints
 # old -> new and the exact `astro apply` command; apply writes the hardware YAML (the profile's astro.state).
-# Ladder: still -> couple -> apply -> speed -> apply -> steps -> nav2 (about 20 min on the water).
+# Ladder: hydroid (characterization) -> astro apply -> steps -> nav2. The open-loop layers (L3 decoupling,
+# L4 speed curves, L5 t95 and motion limits, the drift trim) are hydroid's: `astro hydroid run standard`
+# (or `astro hydroid drive` by hand), then `astro hydroid export astro CARD --current STATE --auto-trim` and
+# `astro apply RESULT` (docs/CONTROL.md, "The ladder").
 #
-# Test types (generic): still (neutral), couple (decoupling column search, holds alternate + and -),
-# speed (levels x +/-: speed curves, t95, motion limits), steps (closed loop, report), nav2 (no motion),
+# Test types (generic): steps (closed loop, report), nav2 (no motion).
 # needs: the stacks astro starts first; rec: a bag preset recorded while the test runs (unless one is).
-# watch (passive, for a small pool: you drive by RC or keyboard, it listens to topics.applied and odometry and
-# fits the speed keys from your steady single-axis holds; a progress line says what is still missing).
 # upstream: the state keys a result depends on; a later change marks it stale in `astro test status`.
 # apply.live: the live parameters `astro apply` sets after the file passes config_check; apply.restart: what
 # must restart to use keys that are not live.
@@ -20,8 +20,6 @@ topics:
   applied: /cmd_vel/applied      # shown by astro status
   mux_state: /command_mux/state
   pwm: /thrusters/pwm
-  single: /thrusters/single     # the one-thruster test (keyboard 1-4), compared by watch
-  gps_status: /mavros/gpsstatus/gps1/raw   # fix type (RTK float/fixed) shown and scored by watch
 nodes: [/thruster_pwm_node, /command_mux, /calibrated_velocity_controller]   # astro status names these
 axes: [surge, sway, yaw]         # decoupling column order and twist order (x, y, wz)
 rotational: yaw
@@ -37,74 +35,10 @@ gates:
 lane: {state: /command_mux/state, field: input, want: auto, cause: cause, fix: 'put the RC switch in GUIDED'}
 
 spaces:
-  large: {amp: 0.5, levels: [0.3, 0.6, 0.9]}     # lake: ~6 m for couple, ~12 m for speed
-  small: {amp: 0.3, levels: [0.2, 0.35, 0.5]}    # pool: ~3 m / ~4 m
+  large: {amp: 0.5}     # lake
+  small: {amp: 0.3}     # pool
 
 tests:
-  still:
-    {type: still, layer: conditions, seconds: 20}
-
-  couple-surge:
-    {type: couple, axis: surge, layer: L3 decoupling, holds: 4, baseline_s: 2, settle_s: 4, measure_s: 3,
-     tolerance: [0.05, 0.015], upstream: [channel_map, reversed, thruster_matrix],
-     apply: {key: decoupling, signed: decoupling_negative,
-             live: [{node: /thruster_pwm_node, param: decoupling, key: decoupling},
-                    {node: /thruster_pwm_node, param: decoupling_negative, key: decoupling_negative,
-                     fallback: decoupling}]}}
-  couple-sway:
-    {type: couple, axis: sway, layer: L3 decoupling, holds: 4, baseline_s: 2, settle_s: 4, measure_s: 3,
-     tolerance: [0.05, 0.015], upstream: [channel_map, reversed, thruster_matrix],
-     apply: {key: decoupling, signed: decoupling_negative,
-             live: [{node: /thruster_pwm_node, param: decoupling, key: decoupling},
-                    {node: /thruster_pwm_node, param: decoupling_negative, key: decoupling_negative,
-                     fallback: decoupling}]}}
-  couple-yaw:
-    {type: couple, axis: yaw, layer: L3 decoupling, holds: 4, baseline_s: 2, settle_s: 4, measure_s: 3,
-     tolerance: [0.10, 0.10], upstream: [channel_map, reversed, thruster_matrix],
-     apply: {key: decoupling, signed: decoupling_negative,
-             live: [{node: /thruster_pwm_node, param: decoupling, key: decoupling},
-                    {node: /thruster_pwm_node, param: decoupling_negative, key: decoupling_negative,
-                     fallback: decoupling}]}}
-
-  speed-surge:
-    {type: speed, axis: surge, layer: L4 speed curve, baseline_s: 2, settle_s: 5, measure_s: 3, coast_s: 4,
-     upstream: [decoupling, decoupling_negative, reverse_thrust_ratio],
-     apply: {key: characterization, version: 1, restart: 'astro down drive; astro up drive --with controller'}}
-  speed-sway:
-    {type: speed, axis: sway, layer: L4 speed curve, baseline_s: 2, settle_s: 5, measure_s: 3, coast_s: 4,
-     upstream: [decoupling, decoupling_negative, reverse_thrust_ratio],
-     apply: {key: characterization, version: 1, restart: 'astro down drive; astro up drive --with controller'}}
-  speed-yaw:
-    {type: speed, axis: yaw, layer: L4 speed curve, baseline_s: 2, settle_s: 5, measure_s: 3, coast_s: 4,
-     upstream: [decoupling, decoupling_negative, reverse_thrust_ratio],
-     apply: {key: characterization, version: 1, restart: 'astro down drive; astro up drive --with controller'}}
-
-  # Drive yourself: per axis and sign `levels` holds (efforts at least level_gap apart, the other axes under
-  # cross_max of it): let go rest_s, then hold rest_hold_s (a rise is fitted), or hold settle_s + measure_s
-  # moving; and drift_s of sitting still. Ends when covered, after max_s, or at Ctrl-C (fits what there is;
-  # an axis needs two levels each way). cross: the yaw row of the decoupling from the gyro over every push
-  # of cross_min_s (good without RTK): one probe step, then a secant over the watch runs. The result gets a
-  # quality score with what to change next time. keyboard: Next in keyboard speed for the manual lane.
-  watch:
-    {type: watch, layer: L4 speed curve (driven), levels: 3, level_gap: 0.08, min_effort: 0.12, steady_tol: 0.04,
-     cross_max: 0.1, max_turn: 0.3, battery_spread: 1000,   # the battery topic is not set up yet
-     baseline_s: 1, settle_s: 2.5, measure_s: 1.5, drift_s: 10, max_s: 900,
-     rest_s: 3, rest_hold_s: 2, cross_min_s: 1.5, cross_skip_s: 1,
-     max: {yaw: 0.3}, keyboard: {lane: manual, scale: {surge: 1.0, sway: 1.0, yaw: 0.5}, max: {surge: 0.6, sway: 0.6, yaw: 0.4}},
-     cross: {key: decoupling, signed: decoupling_negative, rows: [yaw], probe: 0.004, tolerance: 0.02, min_pushes: 4, max_step: 0.05},
-     # plant (report): with the boat's mass, its yaw inertia and the force/torque at full effort per axis
-     # (thrusters' full thrust through the mixer geometry), drag and added mass come out in SI units.
-     plant: {mass_kg: null, inertia_kgm2: null, full_force: {surge: null, sway: null, yaw: null}},
-     # the one-thruster test: names in canonical order and each one's yaw direction per forward effort
-     # (thruster_matrix's yaw column), so turn rates compare as each thruster's own
-     thrusters: {names: [FL, FR, RR, RL], yaw: [1, -1, 1, -1]},
-     needs: [localization, drive], rec: lean,
-     upstream: [decoupling, decoupling_negative, reverse_thrust_ratio],
-     apply: {key: characterization, version: 1, restart: 'astro down drive; astro up drive --with controller',
-             live: [{node: /thruster_pwm_node, param: decoupling, key: decoupling},
-                    {node: /thruster_pwm_node, param: decoupling_negative, key: decoupling_negative,
-                     fallback: decoupling}]}}
-
   # Closed loop: start drive.launch.py with controller:=true. Report only; tune gains live
   # (ros2 param set /calibrated_velocity_controller kp "[...]") and run again.
   steps-surge:
@@ -140,7 +74,5 @@ tests:
      apply: {key: characterization.nav2_limits, restart: 'astro down navigation; astro up navigation (a vessel whose nav runs elsewhere, such as the sim: restart that)'}}
 
 groups:
-  linear: [couple-surge, couple-sway, speed-surge, speed-sway]
-  yaw: [couple-yaw, speed-yaw]
   steps: [steps-surge, steps-sway, steps-yaw]
-  all: [still, linear, yaw, steps, nav2]
+  all: [steps, nav2]

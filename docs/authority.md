@@ -34,13 +34,13 @@ velocity controller each read that section, so no node uses remaps.
 | Dir | Key (default) | Notes |
 |---|---|---|
 | in | `rc` (`/mavros/rc/in`) | RCIn, sensor QoS |
-| in | `manual` (`/cmd_vel/manual`) | effort from `keyboard`, or the velocity controller's manual lane |
-| in | `effort` (`/cmd_vel_effort`) | the auto lane: the velocity controller's output, or an effort publisher |
+| in | `manual` (`/cmd_vel/manual`) | effort from a person's teleop, or the velocity controller's manual lane |
+| in | `effort` (`/cmd_vel_effort`) | the auto lane: the velocity controller's output, or an effort publisher (hydroid's characterization drives here, keyboard driving included, so RC, the stops and the e-stop still rule it) |
 | out | `applied` (`/cmd_vel/applied`) | what drove the boat: the driver mixes it, and analyses read it |
 | out | `mux_state` (`/command_mux/state`) | String JSON, reliable, transient-local, depth 1 |
 
-`topics.auto` (`/cmd_vel`, Nav2) and `topics.manual_velocity` (`/cmd_vel/manual_velocity`, a person: keyboard
-speed mode or a sim window's keys) are the SI velocity lanes, and only the velocity controller reads them; it
+`topics.auto` (`/cmd_vel`, Nav2) and `topics.manual_velocity` (`/cmd_vel/manual_velocity`, a person: a
+teleop's speed mode or a sim window's keys) are the SI velocity lanes, and only the velocity controller reads them; it
 drives the first onto `effort` and the second onto `manual`, so a person's keys still outrank Nav2. The
 mux sends output on every message of the active input, plus a keepalive at 25 Hz. The state is
 published when it changes and again at 1 Hz. Ages, rates, `pipeline_ms` and the wall-clock `since_ns`
@@ -64,7 +64,7 @@ auto    ⇔ a topics.effort message within command_timeout, ramped in over ramp;
 - **Stick takeover:** in GUIDED, any of ch1, ch2 or ch4 held past `stick_takeover` µs for `stick_time`
   s latches rc. Once the sticks are centred for `stick_release` s, the takeover ends and the next lane
   drives.
-- **HOLD switch:** a level. It holds while the switch is there (the keyboard and auto included) and
+- **HOLD switch:** a level. It holds while the switch is there (manual and auto included) and
   frees when it moves out. When RC is lost, it holds nothing.
 - **Stop channel:** a falling edge on `stop_ch` holds until that switch goes back up. With
   `estop_cuts_power` it also latches the driver's e-stop, which `astro estop clear` clears once the

@@ -38,10 +38,10 @@ decoupling_negative: null
 # datasheet 0.78). Keep 1.0: per-direction asymmetry belongs in decoupling_negative.
 # Go below 1 only after a measured diagonal test on the boat.
 reverse_thrust_ratio: 1.0
-# Manual keyboard thrust as a fraction of full effort (0.75 = 75 %). The deadman, the mux
-# and the output clamps still apply; +/- change it live, 5 % a step.
+# The old keyboard's settings (the keyboard moved to hydroid: astro hydroid drive). No node here reads
+# them; they stay so existing hardware.yaml files that set them still load (unknown keys are refused).
+# manual_amplitude: thrust as a fraction of full effort; manual_yaw_scale: yaw as a fraction of it.
 manual_amplitude: 0.75
-# Manual yaw as a fraction of the linear amplitude: turning is far more aggressive.
 manual_yaw_scale: 0.5
 manual_repeat_timeout: 0.15
 manual_initial_timeout: 0.65

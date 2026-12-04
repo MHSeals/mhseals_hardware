@@ -10,7 +10,7 @@ thrust, layer by layer: [docs/CONTROL.md](docs/CONTROL.md).
 
 ```bash
 astro up drive                      # driver + mux on the boat computer, after localization
-astro up drive --with controller    # ... plus the velocity controller (needs a characterization)
+astro up drive --with controller    # ... plus the velocity controller (needs a characterization: astro hydroid)
 astro mix 0.5 0 0                   # what surge 0.5 becomes, stage by stage
 astro thrusters                     # drive each thruster, set reversed
 astro estop                         # cut ESC power now; astro estop clear powers it again

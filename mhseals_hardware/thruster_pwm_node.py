@@ -109,8 +109,8 @@ class ThrusterPWMNode(Node):
             self.create_subscription(RCIn, topics['rc'], self.rc_callback,
                                      qos_profile_sensor_data)
         self.create_subscription(Twist, topics['applied'], self.cmd_vel_callback, 10)
-        # The one-thruster test (keyboard 1-4): [index, effort] on topics.single, used only while the
-        # mux applies zero from the keyboard lane or none (single_allowed); its own age limits it.
+        # The one-thruster test (a teleop's per-thruster keys): [index, effort] on topics.single, used only while
+        # the mux applies zero from the manual lane or none (single_allowed); its own age limits it.
         self.single, self.single_time, self.mux_state = None, None, None
         if topics.get('single'):
             self.create_subscription(Float32MultiArray, topics['single'], self.single_callback, 10)
