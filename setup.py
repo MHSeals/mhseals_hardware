@@ -26,6 +26,7 @@ setup(
         'console_scripts': [
             'thruster_pwm_node = mhseals_hardware.thruster_pwm_node:main',
             'thrusters = mhseals_hardware.thrusters:main',
+            'sim_pins_relay = mhseals_hardware.sim_pins_relay:main',
             'calibrated_velocity_controller = mhseals_hardware.velocity_controller:main',
             'keyboard = mhseals_hardware.keyboard_control:main',
             'keyboard_control = mhseals_hardware.keyboard_control:main',   # the old name
